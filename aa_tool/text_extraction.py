@@ -1698,12 +1698,105 @@ def _in_bracket_region(line: str, start: int, end: int) -> bool:
     return _BRACKET_PAIRS.get(pending, '') in line[end:]
 
 
+_LEAD_HW_RUN_RE = re.compile(r'[ｦ-ﾟ]{2,}$')
+_HIRA_OR_KANJI_RE = re.compile(r'[ぁ-ゖ一-鿿々]')
+
+
+def _box_marker_at(line: str, i: int, step: int, markers: set) -> bool:
+    """從 i 往 step 方向跳過空白與半形點點後，下一個字元是否為對話框記號。"""
+    while 0 <= i < len(line) and (line[i].isspace() or line[i] in '.．'):
+        i += step
+    return 0 <= i < len(line) and line[i] in markers
+
+
+def _extend_to_neighbors(line: str, s: int, e: int,
+                         symbol_regex: re.Pattern) -> 'tuple[int, int, list[str]]':
+    """已通過篩選的候選，把它旁邊「本身不成立、但跟它是同一句」的段併進來。
+
+    單獨看都太短或分數不夠，靠候選本身作保：
+    - **句首半形片假名名字**（「　ﾋﾟｸ師妹もいなくなってしまったお・・・」）：
+      候選左邊緊貼 ≥2 個半形片假名、該段左邊是空白或行首，且候選 ≥5 字、含平假名
+      — 與句尾的「ｹﾞﾌﾝｹﾞﾌﾝ」（`_expand_boundary`）對稱。AA 裡緊貼文字的半形段
+      （「ﾏﾆﾆし_」「ﾋｭﾉっ|」）後面接不出 ≥5 字的平假名句子。
+    - **對話框內的其他段**（「│オニの　ぶっ潰し！！　│」的「オニの」）：隔 1~2 個
+      空白、全是合法內文字元、含實字，且併入後整段左右緊貼對話框記號。
+    - **右端對話區開頭的單字段**（「唐　トモカズですよ」「私　実際の…」「母 美森と…」）：
+      對話區（有寬間隔）的第一段只有 1 個平假名或漢字、與候選隔 1~2 個空白。AA 右緣
+      的單字筆畫（「ノ　ノ」「つ　.＞」）後面接不出通過篩選的候選；單一片假名不收
+      （「ハ　　『回復量…』」的 ハ 是 AA 筆畫），AA 用字也排除。
+
+    回傳 (s, e, 併入原因清單)。
+    """
+    why: list[str] = []
+    m = _LEAD_HW_RUN_RE.search(line, 0, s)
+    if (m and (m.start() == 0 or line[m.start() - 1].isspace())
+            and len(set(m.group(0))) >= 2
+            and e - s >= 5
+            and any(0x3041 <= ord(c) <= 0x3096 for c in line[s:e])):
+        s = m.start()
+        why.append('句首半形片假名')
+
+    def seg_ok(seg: str) -> bool:
+        return (bool(seg) and all(_is_valid_char(c) for c in seg)
+                and bool(_LETTER_RE.search(seg))
+                and not all(symbol_regex.match(c) for c in seg))
+
+    changed = True
+    while changed:
+        changed = False
+        # 左
+        i = s
+        while i > 0 and line[i - 1].isspace() and s - i < 3:
+            i -= 1
+        j = i
+        while j > 0 and _is_valid_char(line[j - 1]):
+            j -= 1
+        while j < i and line[j] in '.．':
+            # 段首的半形點點是框內對齊填充（「│　 .……しかし」）
+            j += 1
+        if (1 <= s - i <= 2 and seg_ok(line[j:i])
+                and _box_marker_at(line, j - 1, -1, _DIALOGUE_LEFT_MARKERS)
+                and _box_marker_at(line, e, 1, _DIALOGUE_RIGHT_MARKERS)
+                and _is_dialogue_box_bounded(line, j, e)):
+            s = j
+            changed = True
+            why.append('對話框內前段')
+            continue
+        # 右
+        i = e
+        while i < len(line) and line[i].isspace() and i - e < 3:
+            i += 1
+        j = i
+        while j < len(line) and _is_valid_char(line[j]):
+            j += 1
+        if (1 <= i - e <= 2 and seg_ok(line[i:j])
+                and _box_marker_at(line, s - 1, -1, _DIALOGUE_LEFT_MARKERS)
+                and _box_marker_at(line, j, 1, _DIALOGUE_RIGHT_MARKERS)
+                and _is_dialogue_box_bounded(line, s, j)):
+            e = j
+            changed = True
+            why.append('對話框內後段')
+
+    reg = _dialogue_region(line)
+    if reg is not None and reg[2] and reg[0] < s:
+        head = line[reg[0]]
+        gap = line[reg[0] + 1:s]
+        if (_HIRA_OR_KANJI_RE.match(head) and 1 <= len(gap) <= 2
+                and gap.isspace() and not symbol_regex.match(head)
+                and not _AA_ONLY_KANJI_RE.match(head)
+                and head not in _AA_PUNCT_CHARS):
+            s = reg[0]
+            why.append('對話區開頭單字')
+    return s, e, why
+
+
 def _extract_experimental_line(
     line: str,
     invalid_regex: re.Pattern,
     symbol_regex: re.Pattern,
     block: str = 'neutral',
     rejected_sink: list | None = None,
+    extend_sink: list | None = None,
 ) -> list[tuple[str, int, int]]:
     """對單行執行錨點掃描 → 邊界擴展 → 分數過濾。
 
@@ -1712,6 +1805,8 @@ def _extract_experimental_line(
     `rejected_sink`：非 None 時，把「有錨點、通過 min_len／invalid_regex，
     但被**分數**或**孤立過濾**剔除」的候選文字 append 進去（方案 H 文件級
     名牌辭典的落選候選收集用）。預設 None，行為與未收集時完全一致。
+    `extend_sink`：非 None 時，把 `_extend_to_neighbors` 併入相鄰段的紀錄
+    (原文字, 併入後文字, 原因清單) append 進去（`analyze_extraction` 報告用）。
 
     Returns: [(text, start, end), ...] 已通過分數過濾，但尚未經過後處理。
     """
@@ -1834,6 +1929,22 @@ def _extract_experimental_line(
             elif rejected_sink is not None:
                 rejected_sink.append(t)
         out = kept
+    # 把旁邊不成立、但屬於同一句的段併進來（見 `_extend_to_neighbors`）；
+    # 被併入範圍涵蓋的其他項移除（框內兩段互相併入時範圍相同，只留一項）
+    if out:
+        grown = []
+        for t, s, e in out:
+            ns, ne, why = _extend_to_neighbors(line, s, e, symbol_regex)
+            grown.append((line[ns:ne] if why else t, ns, ne))
+            if why and extend_sink is not None:
+                extend_sink.append((t, line[ns:ne], why))
+        out = []
+        for k, x in enumerate(grown):
+            if any((y[1] <= x[1] and x[2] <= y[2])
+                   and ((y[1], y[2]) != (x[1], x[2]) or m < k)
+                   for m, y in enumerate(grown) if m != k):
+                continue
+            out.append(x)
     return out
 
 
@@ -2412,8 +2523,10 @@ def analyze_extraction(
 
             # 步驟 3：短候選孤立過濾。survivors 取自與 extract_text 相同的函式，
             # 確保「倖存清單」「最終結果」與實際提取完全一致。
+            extensions: list = []
             survivors = _extract_experimental_line(
-                proc_line, invalid_regex, symbol_regex, block=block)
+                proc_line, invalid_regex, symbol_regex, block=block,
+                extend_sink=extensions)
             survivor_spans = {(s, e) for _t, s, e in survivors}
             has_companion = any(len(t) >= 5 for t, _s, _e in survivors)
             report.append(
@@ -2421,7 +2534,8 @@ def analyze_extraction(
                 f"（同行有 ≥5 char 伴隨={has_companion}）")
             for s, e in expanded:
                 if (s, e) not in survivor_spans and not any(
-                        ss <= s and e <= ee for ss, ee in covered):
+                        ss <= s and e <= ee for ss, ee in covered) and not any(
+                        ss <= s and e <= ee for _t, ss, ee in survivors):
                     t = proc_line[s:e].strip()
                     if t and _score_candidate(
                             t, proc_line, s, e, symbol_regex) >= 2:
@@ -2429,6 +2543,9 @@ def analyze_extraction(
                             f"  - '{proc_line[s:e]}' 通過候選階段但被孤立過濾剔除"
                             "（短候選且無強短信號／同一側無長伴隨（右端對話區的"
                             "台詞不替左側 AA 作保）／非行尾／非對話框）。")
+            for old_t, new_t, why in extensions:
+                report.append(
+                    f"  + '{old_t}' 併入相鄰段 → '{new_t}'（{'、'.join(why)}）")
 
             report.append(
                 "\n[步驟 4] 對倖存候選做後處理／allow_short 重檢／括號補完／自訂濾網：")

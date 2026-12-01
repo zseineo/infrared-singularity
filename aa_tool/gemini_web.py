@@ -166,6 +166,12 @@ def model_matches(detected: str, required: str) -> bool:
     return True  # 未知 required 值 → 不阻擋
 
 
+def is_auto_model(detected: str) -> bool:
+    """模型按鈕顯示的是「自動」（Gemini 自己挑模型）：繁／簡／英介面。"""
+    d = (detected or "").lower()
+    return "自動" in d or "自动" in d or re.search(r"\bauto\b", d) is not None
+
+
 # ── DOM 選擇器（集中管理，Gemini 改版時改這裡）──
 # 每一項為「候選 selector 列表」，依序嘗試，取第一個命中的元素。
 DEFAULT_SELECTORS: dict[str, list[str]] = {
@@ -1029,13 +1035,13 @@ class GeminiWebSession:
                 raise GeminiStuck(
                     "Gemini 沒有回應（訊息沒送出，或卡住逾時），重開新對話後仍然如此")
         self._check_quota(reply)
-        # 額度用完時 Gemini 會在對話中途自動降級（例如 Flash → Flash-Lite），而模型
-        # 只在開新對話時確認 → 每次回覆後再讀一次。降級後的這次回覆不採用：開新對話
-        # （_ensure_model 會切回或等額度恢復）後重送。
+        # 額度用完時 Gemini 會在對話中途換模型，而模型只在開新對話時確認 → 每次
+        # 回覆後再讀一次。v3.57 起只有跳回「自動」才不採用這次回覆：開新對話
+        # （_ensure_model 會切回或等額度恢復）後重送。換成其他具名型號照常採用。
         cur = self._downgraded_model()
         if cur:
-            self._log(f"⚠️ 送出後模型變成「{cur}」，不符需求「{self.required_model}」"
-                      "（可能額度用完被自動降級）→ 這次回覆不採用，開新對話確認模型後重送…")
+            self._log(f"⚠️ 送出後模型跳回「{cur}」，不符需求「{self.required_model}」"
+                      "（可能額度用完）→ 這次回覆不採用，開新對話確認模型後重送…")
             self.start_new_session()
             reply = self._send_and_collect(prompt_text)
             if not reply.strip():
@@ -1048,12 +1054,17 @@ class GeminiWebSession:
         return reply
 
     def _downgraded_model(self) -> str:
-        """目前模型讀得到且不符 required_model 時回傳模型名，否則回空字串。"""
+        """對話中途模型跳回「自動」時回傳模型名，否則回空字串。
+
+        v3.57：只有跳回「自動」才算降級（使用者確認）。額度用完時 Gemini 也會把
+        Neon 換成別的具名型號（實測「Hydrogen 高」），那種回覆品質可接受，不再
+        捨棄重送；開新對話時 `_ensure_model` 仍照 required_model 檢查／切換。
+        """
         req = self.required_model
         if not req or req == "any":
             return ""
         model = self._read_current_model()
-        return model if model and not model_matches(model, req) else ""
+        return model if model and is_auto_model(model) else ""
 
     def _send_and_collect(self, prompt_text: str) -> str:
         """填入 → 送出 → 等待生成完成 → 取最新回覆。內部計數已遞增。"""

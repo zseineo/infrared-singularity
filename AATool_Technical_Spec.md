@@ -725,7 +725,7 @@
 
 ### 4.18 追更清單（`aa_tool/watch_list.py` ＋ `aa_watch_list_qt.py`，v3.46）
 
-表頭明確指定深色配色（`#3c3f41` 底、`#dce4ee` 字；主題 qss 沒有表頭規則，原生表頭是白底淺灰字，v3.47）。主畫面工具列「📚 追更」（`MainWindow._watch_btn`，有更新時顯示「📚 追更 (N)」＝有新話的作品數）→ `open_watch_list()` 開非模態 `WatchListDialog`。
+表頭明確指定深色配色（`#3c3f41` 底、`#dce4ee` 字；主題 qss 沒有表頭規則，原生表頭是白底淺灰字，v3.47）。**欄寬可拖曳（v3.59）**：四欄都是 `Interactive`、最後一欄（狀態）`setStretchLastSection` 填滿剩餘寬度；初始寬度在第一次 `showEvent` 時由 `_init_column_widths()` 算（新話／最後檢查貼合內容、狀態 160、其餘給作品欄）。不寫進設定檔，但視窗實例由 `MainWindow._watch_dialog` 重用，同一次執行中關掉再開會保留拖過的寬度。主畫面工具列「📚 追更」（`MainWindow._watch_btn`，有更新時顯示「📚 追更 (N)」＝有新話的作品數）→ `open_watch_list()` 開非模態 `WatchListDialog`。
 
 *   **資料**：`AppCache.watch_list`＝`[{url, title, new: [{title, url}], more, checked_at, error}]`（`url`＝基準話，通常是看到／翻到的最新一話），`watch_checked_date`＝最後一次全部檢查的日期。`MainWindow._watch_list`／`_watch_checked_date`，改動後 `schedule_save()`。
 *   **判斷有沒有更新**（`check_entry(entry, fetch_parse)`，純邏輯）：抓基準話 → 上下話清單（各解析器已整理成「舊 → 新」、當前話 `is_current`，找不到標記時用網址比對）中排在它之後的項目＝新話；有新話就抓「目前看到最新的那一話」再看一次，最多 `_MAX_HOPS`（20）次（關聯清單常只列附近十幾話，從很舊的一話算起不追會少算；實測 himana 從第 1 話追到第 91 話約 15 秒），追滿仍有更多時 `more=True`（新話數顯示「N+」）。找不到當前話→`error`「上下話清單裡找不到這一話」；讀取失敗→`error`，保留上次的 `new`。`fetch_parse`＝`fetch_url`＋`parse_page_html`，**不讀網頁暫存**（一定重新上網）。

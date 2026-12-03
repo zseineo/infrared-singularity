@@ -59,10 +59,13 @@ class WatchListDialog(QDialog):
             "QHeaderView::section { background:#3c3f41; color:#dce4ee;"
             " font-weight:bold; padding:4px; border:none;"
             " border-right:1px solid #555555; border-bottom:1px solid #555555; }")
+        # v3.59：欄寬可拖曳調整（原本作品欄 Stretch、其他欄貼合內容，都拉不動）。
+        # 最後一欄（狀態）填滿剩餘寬度；初始寬度在第一次顯示時算（_init_column_widths）。
         h = self.tree.header()
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for c in (1, 2, 3):
-            h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        h.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        h.setStretchLastSection(True)
+        h.setMinimumSectionSize(40)
+        self._widths_set = False
         self.tree.itemDoubleClicked.connect(lambda *_: self._on_open())
         self.tree.currentItemChanged.connect(lambda *_: self._update_buttons())
         v.addWidget(self.tree, 1)
@@ -91,6 +94,22 @@ class WatchListDialog(QDialog):
         self.status.setStyleSheet("color:#6c757d;")
         v.addWidget(self.status)
         self.refresh()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._widths_set:
+            self._widths_set = True
+            self._init_column_widths()
+
+    def _init_column_widths(self) -> None:
+        """第一次顯示時的欄寬：新話／最後檢查貼合內容，狀態留一段，其餘給作品欄。
+        之後使用者拖曳的寬度在視窗重開時保留（視窗實例在 MainWindow 重用）。"""
+        for c in (1, 2):
+            self.tree.resizeColumnToContents(c)
+        status_w = 160
+        rest = (self.tree.viewport().width() - self.tree.columnWidth(1)
+                - self.tree.columnWidth(2) - status_w)
+        self.tree.setColumnWidth(0, max(200, rest))
 
     # ── 顯示 ──
 

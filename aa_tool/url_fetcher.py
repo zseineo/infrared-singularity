@@ -33,6 +33,8 @@
   - yaruocheck.jp（FC2 獨立網域；內文走 _parse_fc2blog。頁面上的「カテゴリ[…] 内一覧」由
     前端 JS 讀分類 RSS（/?xml&category=N）產生，HTML 裡是空的 → 從頁面腳本取 catno 與
     yrmcategoryGroup（同一作品的多個分類），逐一抓 RSS 組成關聯記事，跨分類接續）
+  - yaruyomi.com（Laravel＋Vue；`<div v-pre>` 內每則貼文一個 `<p id="resN">`，轉成 dt/dd
+    走 _extract_dt_dd_posts。話次清單是 Vue 元件，另抓 /apis/episodes?work_id=N 的 JSON）
   - naitomeazirou.fc2.net（走預設 article div 解析；模板無 relate_dl，關聯記事改由全記事一覽
     archives.html サイトマップ 依分類編號篩出同系列，見 `_fetch_fc2_sitemap_nav`）
 
@@ -2493,6 +2495,97 @@ def _parse_yaruocheck(page_html: str, base_url: str, *,
     return text, nav, title
 
 
+_YY_RES_RE = re.compile(r'<p\s+id="res\d+"[^>]*>(.*?)</p>', re.DOTALL)
+_YY_HIDDEN_RE = r'<input[^>]*\bid="{}"[^>]*\bvalue="([^"]*)"'
+
+
+def _fetch_yaruyomi_nav(page_html: str, base_url: str) -> list[dict]:
+    """yaruyomi.com 的話次清單：頁面上的 `<episode-list>` 是 Vue 元件，資料由前端
+    另抓 `/apis/episodes?work_id=N`（JSON：``{"groups": [...], "episodes": ...}``）。
+
+    沒分組時 ``episodes`` 是「一個清單的清單」（`episodes[0]`）；有分組時前端以
+    `episodes[group_id]` 取各組，依 `groups` 的順序串接。每組內依 `episode_order`
+    排序；網址＝隱藏欄位 `thread_url` ＋ "/" ＋ `episode_filename`。
+    """
+    wid = re.search(_YY_HIDDEN_RE.format('work_id'), page_html)
+    if not wid:
+        return []
+    turl = re.search(_YY_HIDDEN_RE.format('thread_url'), page_html)
+    thread_url = (html.unescape(turl.group(1)) if turl
+                  else urljoin(base_url, '/thread')).rstrip('/')
+    data = json.loads(fetch_url(urljoin(base_url, f'/apis/episodes?work_id={wid.group(1)}')))
+    eps = data.get('episodes') or []
+    groups = data.get('groups') or []
+
+    def _group(key):
+        if isinstance(eps, dict):
+            return eps.get(str(key)) or eps.get(key) or []
+        return eps[key] if isinstance(key, int) and 0 <= key < len(eps) else []
+
+    if groups:
+        lists = [_group(g.get('group_id')) for g in groups]
+    else:
+        lists = [eps[0] if isinstance(eps, list) and eps
+                 else next(iter(eps.values()), []) if isinstance(eps, dict) else []]
+    cur = _norm_episode_url(base_url).split('://', 1)[-1]
+    nav_links: list[dict] = []
+    for lst in lists:
+        for ep in sorted(lst, key=lambda e: e.get('episode_order') or 0):
+            fn = ep.get('episode_filename')
+            if not fn:
+                continue
+            href = f"{thread_url}/{fn}"
+            is_current = _norm_episode_url(href).split('://', 1)[-1] == cur
+            nav_links.append({'title': (ep.get('episode_title') or fn).strip(),
+                              'url': None if is_current else href,
+                              'is_current': is_current})
+    return nav_links
+
+
+def _parse_yaruyomi(page_html: str, base_url: str, *,
+                    author_name: str = "",
+                    author_only: bool = False) -> tuple[str | None, list[dict], str]:
+    """解析 yaruyomi.com（Yaruyomi）——Laravel＋Vue 頁面。
+
+    內文：`<div v-pre>` 裡依序是 `<h1>話名</h1>`、來源掲示板網址一行、每則貼文一個
+          `<p id="resN">`。貼文第一個 `<br />` 之前是標頭
+          （`1 名前：<span class="name">名前 ◆trip</span>[sage] 投稿日：日期 <span class="id">ID:</span>xxx`），
+          之後是內文（`<br />` 換行＋字面換行）。轉成 `<dt>標頭</dt><dd>內文</dd>` 交給
+          `_extract_dt_dd_posts`（作者篩選、顏色、字面換行折疊都共用），貼文間空一行。
+    標題：`<div v-pre>` 的 `<h1>`，退回 `<title>` 去掉「 - Yaruyomi」。
+    關聯：見 `_fetch_yaruyomi_nav`（話次清單由 API 取得）。
+    """
+    page_title = ""
+    h1_m = re.search(r'<div\s+v-pre>\s*<h1>(.*?)</h1>', page_html, re.DOTALL)
+    if h1_m:
+        page_title = html.unescape(re.sub(r'<[^>]+>', '', h1_m.group(1))).strip()
+    if not page_title:
+        t_m = re.search(r'<title>([^<]+)</title>', page_html)
+        page_title = html.unescape(t_m.group(1)).strip() if t_m else ""
+        page_title = re.sub(r'\s*-\s*Yaruyomi\s*$', '', page_title)
+
+    text_content = None
+    dl_parts: list[str] = []
+    for m in _YY_RES_RE.finditer(page_html):
+        head, _sep, body = m.group(1).partition('<br />')
+        # 來源是「行<br />＋字面換行」：字面換行會被 `_extract_dt_dd_posts` 折成空白，
+        # 每行開頭多一個半形空白 → 先吃掉 <br> 後緊接的換行（行首真正的空白不受影響）
+        body = re.sub(r'(<br\s*/?>)\r?\n', r'\1', body.lstrip('\r\n'))
+        dl_parts.append(f'<dt>{head}</dt><dd>{body}</dd>')
+    if dl_parts:
+        posts = _extract_dt_dd_posts(''.join(dl_parts) + '</dl>', author_name, author_only)
+        if posts:
+            text_content = '\n\n'.join(posts)
+
+    nav_links: list[dict] = []
+    if text_content:
+        try:
+            nav_links = _fetch_yaruyomi_nav(page_html, base_url)
+        except Exception:
+            nav_links = []
+    return text_content, nav_links, page_title
+
+
 # ════════════════════════════════════════════════════════════════
 #  公開入口
 # ════════════════════════════════════════════════════════════════
@@ -2514,6 +2607,7 @@ _DOMAIN_PARSERS: dict[str, callable] = {
     'yomuaa.r401.net': _parse_yomuaa,
     'touhouyaruosure.com': _parse_touhouyaruosure,
     'yaruocheck.jp': _parse_yaruocheck,
+    'yaruyomi.com': _parse_yaruyomi,
 }
 
 

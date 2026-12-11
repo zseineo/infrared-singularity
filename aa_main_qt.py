@@ -72,7 +72,7 @@ from aa_edit_qt import EditWindow, load_bundled_fonts
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.59"
+APP_VERSION = "3.60"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -4866,49 +4866,23 @@ class MainWindow(QMainWindow):
         return dlg.exec() == QDialog.DialogCode.Accepted
 
     def _download_update(self, info) -> None:
-        from aa_tool import updater
+        """下載視窗（v3.60，aa_update_dialog_qt）：步驟、進度、速度、錯誤原因都顯示在
+        視窗裡，可取消／重試；下載驗證完按「關閉程式並更新」才換檔。
+        （v3.59 以前只用 Toast 顯示進度，網路慢時兩次更新之間 Toast 就消失了。）"""
+        from aa_update_dialog_qt import UpdateDownloadDialog
         self._update_busy = True
-        last = {"pct": -1}
-
-        def _progress(got: int, total: int) -> None:
-            pct = int(got * 100 / total) if total else -1
-            if pct == last["pct"] or (pct < 0 and got % (10 * 1024 * 1024) > 256 * 1024):
-                return
-            last["pct"] = pct
-            text = (f"⬇️ 下載更新 v{info.version}：{pct}%" if pct >= 0
-                    else f"⬇️ 下載更新 v{info.version}：{got // (1024 * 1024)} MB")
-            self._invoke_on_main.emit(lambda t=text: self.show_status(t, "#17a2b8"))
-
-        def _bg() -> None:
-            try:
-                pkg, err = updater.prepare_update(info, _progress), ""
-            except updater.UpdateError as e:
-                pkg, err = "", str(e)
-            except Exception as e:  # noqa: BLE001
-                pkg, err = "", f"更新失敗：{e}"
-            self._invoke_on_main.emit(lambda: self._on_update_ready(info, pkg, err))
-
-        threading.Thread(target=_bg, daemon=True).start()
-
-    def _on_update_ready(self, info, pkg_root: str, err: str) -> None:
-        self._update_busy = False
-        if err:
-            self.show_status("❌ 更新失敗", "#dc3545")
-            QMessageBox.warning(self, "更新失敗", err)
+        try:
+            dlg = UpdateDownloadDialog(self, info, APP_VERSION)
+            dlg.exec()
+            pkg_root = dlg.pkg_root
+        finally:
+            self._update_busy = False
+        if not pkg_root:
+            self.show_status("已取消更新", "#6c757d")
             return
-        self.show_status(f"✅ v{info.version} 已下載並通過 SHA256 驗證", "#28a745")
         if self._auto_thread is not None and self._auto_thread.is_alive():
             QMessageBox.information(
                 self, "更新", "自動翻譯執行中，請停止後再按一次「檢查更新」。")
-            return
-        if QMessageBox.question(
-                self, "準備更新",
-                f"v{info.version} 已下載並通過 SHA256 驗證。\n\n"
-                "按「確定」後程式會關閉並換成新版，完成後自動重新開啟"
-                "（有未儲存的術語表等內容時會先詢問）。",
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-        ) != QMessageBox.StandardButton.Ok:
-            self.show_status("已取消更新（下次檢查更新會重新下載）", "#6c757d")
             return
         self._pending_update = pkg_root
         self.close()

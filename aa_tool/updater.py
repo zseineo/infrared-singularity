@@ -198,20 +198,26 @@ def work_dir() -> str:
 
 def prepare_update(info: ReleaseInfo,
                    progress: Callable[[int, int], None] | None = None,
-                   cancelled: Callable[[], bool] | None = None) -> str:
-    """下載、驗證、解壓；回傳新版程式資料夾（含 aa_main_qt.exe）。"""
+                   cancelled: Callable[[], bool] | None = None,
+                   on_step: Callable[[str], None] | None = None) -> str:
+    """下載、驗證、解壓；回傳新版程式資料夾（含 aa_main_qt.exe）。
+    ``on_step`` 收目前步驟的說明（更新視窗顯示用，v3.60）。"""
+    step = on_step or (lambda _s: None)
     base = os.path.join(work_dir(), info.version)
     shutil.rmtree(base, ignore_errors=True)
     os.makedirs(base, exist_ok=True)
     zip_path = os.path.join(base, info.zip_name)
     sha_path = zip_path + ".sha256"
     try:
+        step("下載 SHA256 檔…")
         _download(info.sha_url, sha_path)
+        step("下載安裝檔…")
         _download(info.zip_url, zip_path, info.zip_size, progress, cancelled)
     except UpdateError:
         raise
     except Exception as e:  # noqa: BLE001
         raise UpdateError(f"下載更新檔失敗：{e}") from None
+    step("核對 SHA256…")
     with open(sha_path, encoding="utf-8", errors="replace") as f:
         expected = parse_sha256_file(f.read())
     if not expected:
@@ -223,6 +229,7 @@ def prepare_update(info: ReleaseInfo,
             and info.zip_digest.split(":", 1)[1].lower() != actual:
         raise UpdateError("SHA256 與 GitHub 記錄的不符：檔案可能被竄改，已停止更新")
     extract = os.path.join(base, "pkg")
+    step("解壓縮…")
     try:
         safe_extract(zip_path, extract)
     except UpdateError:

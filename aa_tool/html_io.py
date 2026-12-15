@@ -73,9 +73,22 @@ def read_html_bg_color(file_path: str) -> str | None:
     return None
 
 
-_PRESERVED_SPAN_OPEN_RE = (
-    r'<span style="(?:color:[^"]*|display:\s*none;?\s*)">'
+# 顏色值白名單：#hex、顏色名稱、rgb()/rgba()。不收任意 CSS——
+# `color:red;background:url(//外部網址)` 存成 HTML 後用瀏覽器打開會對外連線。
+COLOR_VALUE_PATTERN = (
+    r'(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}'
+    r'|rgba?\(\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*(?:,\s*[\d.]+%?\s*)?\))'
 )
+
+_PRESERVED_SPAN_OPEN_RE = (
+    r'<span style="(?:color:\s*' + COLOR_VALUE_PATTERN + r'\s*;?\s*'
+    r'|display:\s*none;?\s*)">'
+)
+
+
+def is_safe_color_value(value: str) -> bool:
+    """顏色值是否在存檔白名單內（見 `COLOR_VALUE_PATTERN`）。"""
+    return re.fullmatch(COLOR_VALUE_PATTERN, value.strip()) is not None
 
 
 def write_html_file(file_path: str, text_content: str,
@@ -86,8 +99,9 @@ def write_html_file(file_path: str, text_content: str,
     """將文字內容包裝為 HTML 並寫入檔案（保留 span 標籤）。
 
     預設將非白名單內容一律 `html.escape`，避免 AA 圖形中的 `<` `>` 被瀏覽器誤判
-    為標籤。白名單僅限特例：上色用 `<span style="color:...">` 與隱藏用
-    `<span style="display:none;">`（含少量空白變體）以及共用的 `</span>`。
+    為標籤。白名單僅限特例：上色用 `<span style="color:...">`（顏色值只收
+    `COLOR_VALUE_PATTERN`）與隱藏用 `<span style="display:none;">`（含少量空白變體）
+    以及共用的 `</span>`。
 
     Args:
         embed_font_path: 若指定 TTF/OTF 路徑，將字型 Base64 內嵌到 `<head>` 的

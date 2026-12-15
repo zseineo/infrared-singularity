@@ -6,9 +6,13 @@
     連續空行原樣保留**）
   - yaruo-manyoshu.com（預設格式的平面變體：AA 每一行包成 <div>，`</div><div>` 大量出現時區塊邊界＝換行）
   - himanatokiniyaruo.com（dt / dd 結構 + related-entries；舊 <dt id="N"> 與新 <dt><span>N</span> 兩種模板）
-  - blog.fc2.com（ently_text / entry_text div + relate_dl，含 web.archive.org 封存版、res_h/res_b 變體、
-    yarucha 類 <a name/num> + <dd> 無容器模板）
+  - blog.fc2.com（ently_text / entry_text / mainEntryBody div + relate_dl，含 web.archive.org 封存版、
+    res_h/res_b 變體、yarucha 類 <a name/num> + <dd> 無容器模板、無容器直接 dt/dd 模板
+    （yaruout、2025 後的 yarucha；` <br> ` 分隔的行首行尾半形空白逐行剝除）；
+    yaruplus 用 mainEntryBody＋mainEntryMore；関連記事標題沒日期時改看文章編號判斷順序）
   - blog105.fc2.com（textar-aa div + relate_dl，FC2 舊版模板，含不帶引號 font color）
+  - blog134.fc2.com（yarupon；ently_text 內 `<a name="N">N</a>` 是貼文編號要保留、`<p> ` 後的空白剝除；
+    頁面有兩個 relate_dl 時取含目前這話〔relate_li_nolink〕的那個）
   - blog136.fc2.com（entryblock / AA div + relate_dl，FC2 舊版模板）
   - yaruonichijou.com（獨立網域的 FC2 blog，模板同 blog.fc2.com；須註冊 primary parser，
     否則頁面唯一的 <dt class="relate_dt">関連記事</dt> 會被 _parse_himanatokiniyaruo 搶走）
@@ -35,11 +39,16 @@
     yrmcategoryGroup（同一作品的多個分類），逐一抓 RSS 組成關聯記事，跨分類接續）
   - yaruyomi.com（Laravel＋Vue；`<div v-pre>` 內每則貼文一個 `<p id="resN">`，轉成 dt/dd
     走 _extract_dt_dd_posts。話次清單是 Vue 元件，另抓 /apis/episodes?work_id=N 的 JSON）
+  - seesaa.net（daikaihou.seesaa.net；div.t_h 標頭＋div.t_b 內文轉 dt/dd。上下一篇取 div.navi，
+    另抓前後文章頁核對分類編號，丟掉跨到別部作品的）
   - naitomeazirou.fc2.net（走預設 article div 解析；模板無 relate_dl，關聯記事改由全記事一覽
     archives.html サイトマップ 依分類編號篩出同系列，見 `_fetch_fc2_sitemap_nav`）
 
 抓網頁可指定**代理伺服器**（`set_fetch_proxy()`；與 API 翻譯的代理分開設定，
 見 `aa_tool/net_proxy.py`），供來源站台被網路封鎖的環境使用。
+
+`http://` 網址一律先試 `https://`（只連一次、8 秒、不診斷），不通才用 http；
+每個主機的結果在本次執行期間記住（`_HTTPS_OK`）。
 
 連線層（`_fetch_raw`）對 TLS 握手逾時／連線重置等**暫時性錯誤自動重試 2 次**、
 逾時逐次放寬；`HTTPError`（伺服器已回應）不重試。三次皆失敗會換成附排查方向的
@@ -65,6 +74,7 @@ import urllib.request
 from urllib.parse import urljoin, urlparse
 
 from . import net_proxy
+from .html_io import is_safe_color_value
 
 # ════════════════════════════════════════════════════════════════
 #  HTTP 請求
@@ -339,18 +349,21 @@ def _connection_error(url: str, err: Exception) -> Exception:
 
 
 def _fetch_raw(url: str, *, timeout: int,
-               extra_headers: dict | None = None) -> tuple[bytes, str | None]:
+               extra_headers: dict | None = None,
+               retries: int = _FETCH_RETRIES,
+               diagnose: bool = True) -> tuple[bytes, str | None]:
     """發送請求，回傳 (解壓後的位元組, HTTP header 宣告的 charset 或 None)。
 
-    連線層錯誤（TLS 握手逾時、連線被重置等）會重試 `_FETCH_RETRIES` 次，
+    連線層錯誤（TLS 握手逾時、連線被重置等）會重試 `retries` 次，
     每次放寬逾時；伺服器已回應的 HTTPError 不重試（見 `_FETCH_RETRIES` 註解）。
+    `diagnose=False`：最後失敗時直接丟原始錯誤，不跑連線診斷（試探 https 用）。
     """
     headers = dict(_HEADERS)
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(url, headers=headers)
     last_err: Exception | None = None
-    for attempt in range(_FETCH_RETRIES + 1):
+    for attempt in range(retries + 1):
         scale = _FETCH_TIMEOUT_SCALE[min(attempt, len(_FETCH_TIMEOUT_SCALE) - 1)]
         try:
             with net_proxy.urlopen(req, timeout=timeout * scale,
@@ -366,26 +379,64 @@ def _fetch_raw(url: str, *, timeout: int,
         except (urllib.error.URLError, ssl.SSLError, TimeoutError,
                 ConnectionError, OSError) as e:
             last_err = e
-            if attempt >= _FETCH_RETRIES:
+            if attempt >= retries:
                 break
             time.sleep(_FETCH_RETRY_WAIT[min(attempt,
                                              len(_FETCH_RETRY_WAIT) - 1)])
+    if not diagnose:
+        raise last_err
     raise _connection_error(url, last_err) from last_err
+
+
+# http:// 網址先試 https（避免內容在傳輸途中被竄改／被看到在讀什麼）。
+# 記住每個主機的結果（本次執行期間）：成功的之後直接走 https，失敗的之後直接走 http，
+# 不會每頁都多等一次。試探只連一次、逾時 `_HTTPS_PROBE_TIMEOUT` 秒、不跑連線診斷。
+_HTTPS_OK: dict[str, bool] = {}
+_HTTPS_PROBE_TIMEOUT = 8
+
+
+def _fetch_prefer_https(url: str, *, timeout: int,
+                        extra_headers: dict | None = None) -> tuple[bytes, str | None, str]:
+    """`_fetch_raw` 的 http→https 升級版，回傳 (位元組, charset, 實際使用的網址)。
+
+    https 失敗（沒開 443、憑證不符、HTTP 錯誤…）就退回原本的 http 網址照常抓。
+    """
+    if not url.lower().startswith('http://'):
+        return (*_fetch_raw(url, timeout=timeout, extra_headers=extra_headers), url)
+    host = urlparse(url).netloc.lower()
+    https_url = 'https://' + url[len('http://'):]
+    known = _HTTPS_OK.get(host)
+    if known is not False:
+        try:
+            if known:
+                data = _fetch_raw(https_url, timeout=timeout, extra_headers=extra_headers)
+            else:
+                data = _fetch_raw(https_url, timeout=min(timeout, _HTTPS_PROBE_TIMEOUT),
+                                  extra_headers=extra_headers, retries=0, diagnose=False)
+            _HTTPS_OK[host] = True
+            return (*data, https_url)
+        except Exception:
+            if known:
+                raise   # 之前 https 可用 → 這次是站台本身的問題，退回 http 也沒用
+            _HTTPS_OK[host] = False
+    return (*_fetch_raw(url, timeout=timeout, extra_headers=extra_headers), url)
 
 
 def fetch_url(url: str, *, timeout: int = 20) -> str:
     """發送 HTTP GET 請求，回傳解碼後的 HTML 字串。
 
+    `http://` 網址會先試 `https://`，不通才用 http（見 `_fetch_prefer_https`）。
     自動處理 gzip 壓縮與日文常見編碼（優先採用 HTTP header／<meta> 宣告的
     charset，再退回 utf-8 → cp932 → euc_jis_2004 → euc-jp → shift_jis）。
     FC2 R-18 年齡閘門（`class="age_verify_box_form"`）偵測到時，
     自動帶 Cookie: age_check=1 重試以取得真實內容。
     """
-    raw, charset = _fetch_raw(url, timeout=timeout)
+    raw, charset, used_url = _fetch_prefer_https(url, timeout=timeout)
     page_html = _decode_bytes(raw, charset)
 
     if 'age_verify_box_form' in page_html:
-        raw, charset = _fetch_raw(url, timeout=timeout, extra_headers={'Cookie': 'age_check=1'})
+        raw, charset = _fetch_raw(used_url, timeout=timeout,
+                                  extra_headers={'Cookie': 'age_check=1'})
         page_html = _decode_bytes(raw, charset)
 
     return _inject_touhou_content(url, page_html, timeout)
@@ -433,7 +484,7 @@ def _canon_color_value(value: str) -> str:
     下游把標籤內的 `color`、`(255,` 等片段誤認成可翻譯文字。統一成 `#rrggbb`
     後標籤內不再有空白與逗號。非 rgb 形式（`#ff0000`、`red` 等）原樣回傳。
     """
-    value = value.strip()
+    value = re.sub(r'\s*!important$', '', value.strip(), flags=re.IGNORECASE)
     m = _RGB_FUNC_RE.fullmatch(value)
     if not m:
         return value
@@ -448,14 +499,19 @@ def _normalize_color_tags(text: str) -> str:
     - <span style="...color:VALUE..."> （含混合屬性）
     - <font color="VALUE"> / </font>
 
-    顏色值一律經 `_canon_color_value` 正規化（`rgb()` → `#rrggbb`）。
+    顏色值一律經 `_canon_color_value` 正規化（`rgb()` → `#rrggbb`）；正規化後不在存檔
+    白名單（`html_io.is_safe_color_value`）的整個開標籤丟掉，跟沒有 color 的 span 一樣
+    ——留著的話存檔時會被跳脫成看得見的 `<span …>` 文字。
     """
+    def _span(value: str) -> str:
+        value = _canon_color_value(value)
+        return f'<span style="color:{value}">' if is_safe_color_value(value) else ''
+
     # <font color="VALUE"> / <font color=VALUE> → <span style="color:VALUE">
     # 支援帶引號與不帶引號兩種格式（舊式 FC2 模板如 blog105.fc2.com 使用不帶引號）
     text = re.sub(
         r'<font\s+color=(?:"([^"]+)"|([^"\s>]+))[^>]*>',
-        lambda m: (f'<span style="color:'
-                   f'{_canon_color_value(m.group(1) or m.group(2))}">'),
+        lambda m: _span(m.group(1) or m.group(2)),
         text,
     )
     text = text.replace('</font>', '</span>')
@@ -465,7 +521,7 @@ def _normalize_color_tags(text: str) -> str:
         style = m.group(1)
         cm = re.search(r'color\s*:\s*([^;"]+)', style)
         if cm:
-            return f'<span style="color:{_canon_color_value(cm.group(1))}">'
+            return _span(cm.group(1))
         return ''
     # span 可帶其他屬性（himanatokiniyaruo 的骰子結果：
     # `<span style="color:red" data-dice-color="1">`）；只認 style 不正規化的話，
@@ -1350,7 +1406,12 @@ def _extract_fc2_relate_nav(page_html: str, base_url: str) -> list[dict]:
     內文之前、僅含上下一話），改取真正的「関連記事」清單。
     """
     nav_links: list[dict] = []
-    relate_m = re.search(r'<dl\s+class="relate_dl(?:\s[^"]*)?">(.*?)</dl>', page_html, re.DOTALL)
+    # 同頁可能有好幾個 relate_dl：yarupon.blog134.fc2.com 在真正的「関連記事」前面
+    # 另有一個手寫的「一覧」（只連到まとめ頁）→ 優先取含「目前這一話」（relate_li_nolink）的
+    blocks = list(re.finditer(r'<dl\s+class="relate_dl(?:\s[^"]*)?">(.*?)</dl>',
+                              page_html, re.DOTALL))
+    relate_m = next((b for b in blocks if 'relate_li_nolink' in b.group(1)),
+                    blocks[0] if blocks else None)
     if relate_m:
         relate_html = relate_m.group(1)
         for li in re.finditer(
@@ -1376,8 +1437,10 @@ def _extract_fc2_relate_nav(page_html: str, base_url: str) -> list[dict]:
         # 但部分站點（例：yaruosippu.blog.fc2.com）原始 HTML 已是「舊 → 新」時間順序，
         # 此時 reverse 反而會讓「下一話」按鈕變成上一集。
         # 偵測方式：從標題尾端 `(YYYY/MM/DD)` 抽日期，多數相鄰配對為遞增 → 不 reverse；
-        # 無日期或日期皆同 → 退回既有「reverse」慣例。
-        if not _is_nav_ascending_by_date(nav_links):
+        # 無日期或日期皆同 → 再看文章編號（yaruout.blog.fc2.com 標題沒日期、清單已是
+        # 「舊 → 新」）→ 都判斷不出來才退回既有「reverse」慣例。
+        if not (_is_nav_ascending_by_date(nav_links)
+                or _is_nav_ascending_by_entry_no(nav_links)):
             nav_links.reverse()
     return nav_links
 
@@ -1410,6 +1473,40 @@ def _extract_fc2_num_dd_posts(
     lines_out = _extract_dt_dd_posts(
         '<dl>' + frag + '</dl>', author_name=author_name, author_only=author_only)
     return '\n\n'.join(lines_out) if lines_out else None
+
+
+def _extract_fc2_plain_dl_posts(
+    page_html: str, *, author_name: str = "", author_only: bool = False,
+) -> str | None:
+    """沒有 ently_text 等容器、內文直接是 dt/dd 的 FC2 模板。
+
+    - yaruout.blog.fc2.com：`<div class="main_body"><dl><br><dt><span>1</span> ： <span style=color>名前</span> ：
+      <span>日期</span> <span>ID:…</span></dt><dd> 行1 <br> 行2 <br>…</dd><br><dt …>…</dl>`
+      （非作者貼文的 dt/dd 帶 `class="comment_cut"`）。
+    - yarucha.blog.fc2.com（2025 年後的模板）：`<div class="aa"><font><dt><a name="N" class="num">N</a> :
+      <span class="name">…</span> [] 日期 ID:…</dt><dd> 行 <br> …</dd>`——以前走 `<div class="aa">`
+      平面流程，dt 不換行，標頭和第一行 AA 黏在一起。
+    範圍取到 fc2button-clap／relate_dl 之前，從第一個命中 `_POST_HEADER_RE` 的 `<dt>` 開始。
+
+    `<br>` 前後各一個半形空白是 2ch dat 的分隔格式（` <br> `），瀏覽器會把行首行尾的
+    空白折掉 → 逐行剝除行首行尾 ASCII 空白（AA 對齊用全形空白 U+3000，不受影響）。
+    """
+    end = re.search(r'<div\s+class="fc2button-clap|<dl\s+class="relate_dl', page_html)
+    region = page_html[:end.start()] if end else page_html
+    dt_m = None
+    for m in re.finditer(r'<dt\b[^>]*>(.*?)</dt>', region, re.DOTALL):
+        head = html.unescape(re.sub(r'<[^>]+>', '', m.group(1)))
+        if _POST_HEADER_RE.search(head):
+            dt_m = m
+            break
+    if dt_m is None:
+        return None
+    lines_out = _extract_dt_dd_posts(
+        '<dl>' + region[dt_m.start():], author_name=author_name, author_only=author_only)
+    if not lines_out:
+        return None
+    text = '\n\n'.join(lines_out)
+    return '\n'.join(ln.strip(' ') for ln in text.split('\n'))
 
 
 def _parse_fc2blog(page_html: str, base_url: str, *, author_name: str = "", author_only: bool = False) -> tuple[str | None, list[dict], str]:
@@ -1458,7 +1555,14 @@ def _parse_fc2blog(page_html: str, base_url: str, *, author_name: str = "", auth
         raw = rest[:body_end]
         # 移除非內文元素：<script>（FC2 計數器/blogroll）、<a>...</a>（導覽連結）
         raw = re.sub(r'<script\b.*?</script>', '', raw, flags=re.DOTALL | re.IGNORECASE)
+        # 貼文編號錨點 `<a name="1">1</a>`（yarupon.blog134.fc2.com）不是導覽連結，
+        # 保留編號——刪掉的話標頭只剩「 ： ◆trip：日期」，作者判定與「僅作者」全失效。
+        # 被安価選中的編號外面另包 `<strong><span style=color>`，一併拿掉只留數字
+        raw = re.sub(r'<a\s+name="(\d+)"[^>]*>(?:<[^>]+>)*\1(?:<[^>]+>)*</a>', r'\1', raw)
         raw = re.sub(r'<a\s[^>]*>.*?</a>', '', raw, flags=re.DOTALL)
+        # 貼文內文包在 `<p> 內文…</p>`（yarupon）：<p> 後的半形空白在瀏覽器裡會被折掉，
+        # 留著就變成行首多一格
+        raw = re.sub(r'(<p\b[^>]*>)[ \t]+', r'\1', raw)
         if _res_struct:
             # <br> 與 <div> 開標籤皆視為換行；移除所有來源 \r\n 後再還原，
             # 確保只有 <br>/<div> 邊界產生換行（res_h、res_b 不會黏成同一行）。
@@ -1476,12 +1580,17 @@ def _parse_fc2blog(page_html: str, base_url: str, *, author_name: str = "", auth
                    for ln in txt.split('\n'))
 
     containers = list(re.finditer(
-        r'<div\s+class="(?:ently_text|entry_text|entry_body|eBody|entryblock|textar-aa)"[^>]*>', page_html))
+        r'<div\s+class="(?:ently_text|entry_text|entry_body|eBody|entryblock|textar-aa'
+        r'|mainEntryBody)"[^>]*>', page_html))
     if not containers:
         # yarucha.blog.fc2.com 類模板無上述容器，內文改用
         # <div class="article"><span class="aa"> 內的 <a name/num> + <dd> 結構。
         text_content = _extract_fc2_num_dd_posts(
             page_html, author_name=author_name, author_only=author_only)
+        # yaruout／新版 yarucha：內文直接是 dt/dd（見 _extract_fc2_plain_dl_posts）
+        if not text_content:
+            text_content = _extract_fc2_plain_dl_posts(
+                page_html, author_name=author_name, author_only=author_only)
         # moremoreyaruo.blog.fc2.com：也沒有上述容器，內文是 entry-more 話次清單之後的
         # <div class="aa">（<br> 分行、內含「N 名前：」標頭）→ 改用它當容器走下面的流程
         aa_divs = ([] if text_content else
@@ -2587,6 +2696,105 @@ def _parse_yaruyomi(page_html: str, base_url: str, *,
 
 
 # ════════════════════════════════════════════════════════════════
+#  解析器：seesaa.net（daikaihou.seesaa.net 等）
+# ════════════════════════════════════════════════════════════════
+
+_SEESAA_POST_RE = re.compile(
+    r'<div\s+class="t_h"[^>]*>(.*?)</div>\s*(?:<br\s*/?>\s*)*'
+    r'<div\s+class="t_b"[^>]*>(.*?)</div>', re.DOTALL)
+_SEESAA_ARTICLE_NO_RE = re.compile(r'/article/(\d+)\.html')
+
+
+def _seesaa_category(page_html: str) -> str | None:
+    """文章頁 `<div class="posted">` 裡的分類編號（`/category/N-1.html` 的 N）。"""
+    m = re.search(r'<div\s+class="posted">(.*?)</div>', page_html, re.DOTALL)
+    c = re.search(r'/category/(\d+)-', m.group(1)) if m else None
+    return c.group(1) if c else None
+
+
+def _seesaa_nav(page_html: str, base_url: str, page_title: str) -> list[dict]:
+    """Seesaa 的上下一篇：內文上方 `<div class="navi">` 的前後文章連結。
+
+    分類頁一頁只放 3 篇全文、整部作品要翻幾十頁，不拿來組清單；`navi` 是全站發文順序，
+    作品交界會跨到別部作品 → 抓前後文章頁核對分類編號，不同分類的丟掉
+    （抓不到就保留，下一話本身也會抓失敗，不會默默跨作品）。依文章編號排「舊 → 新」。
+    """
+    m = re.search(r'<div\s+class="navi">(.*?)</div>', page_html, re.DOTALL)
+    cur_m = _SEESAA_ARTICLE_NO_RE.search(base_url)
+    if not m or not cur_m:
+        return []
+    cur_no = int(cur_m.group(1))
+    cur_cat = _seesaa_category(page_html)
+    found: dict[int, dict] = {}
+    for a in re.finditer(r'<a\s+href="([^"]+)"[^>]*>(.*?)</a>', m.group(1), re.DOTALL):
+        href = urljoin(base_url, html.unescape(a.group(1)))
+        no_m = _SEESAA_ARTICLE_NO_RE.search(href)
+        title = html.unescape(re.sub(r'<[^>]+>', '', a.group(2))).strip()
+        if not no_m or title in ('<<', '>>') or int(no_m.group(1)) == cur_no:
+            continue
+        found.setdefault(int(no_m.group(1)), {'title': title, 'url': href, 'is_current': False})
+    older: list[dict] = []
+    newer: list[dict] = []
+    for no in sorted(found):
+        item = found[no]
+        if cur_cat:
+            try:
+                if _seesaa_category(fetch_url(item['url'], timeout=10)) not in (cur_cat, None):
+                    continue
+            except Exception:
+                pass
+        (older if no < cur_no else newer).append(item)
+    if not older and not newer:
+        return []
+    return older + [{'title': page_title, 'url': None, 'is_current': True}] + newer
+
+
+def _parse_seesaa(page_html: str, base_url: str, *,
+                  author_name: str = "",
+                  author_only: bool = False) -> tuple[str | None, list[dict], str]:
+    """解析 Seesaa ブログ（daikaihou.seesaa.net）。
+
+    內文：`<div class="blogbody">` → `<div class="text">`，每則貼文是
+          `<div class="t_h">1: <span style=color>◆trip</span> <span style=gray>日期 ID:</span></div><br />`
+          `<div class="t_b" style=…> 行1 <br /> 行2 <br /> …</div>`，轉成 dt/dd 交給
+          `_extract_dt_dd_posts`。`<br />` 前後各一個半形空白是 dat 格式分隔，逐行剝除。
+          範圍止於 `<div id="article-ad"`（其前的「転載元」連結不在 t_h/t_b 內，不會被抓進來）。
+    標題：`<h3 class="title">` 文章名，退回 `<title>`。
+    關聯：見 `_seesaa_nav`。
+    """
+    t_m = re.search(r'<h3\s+class="title">(.*?)</h3>', page_html, re.DOTALL)
+    page_title = html.unescape(re.sub(r'<[^>]+>', '', t_m.group(1))).strip() if t_m else ""
+    if not page_title:
+        t_m = re.search(r'<title>([^<]+)</title>', page_html)
+        page_title = html.unescape(t_m.group(1)).strip() if t_m else ""
+
+    start = page_html.find('<div class="blogbody">')
+    if start < 0:
+        return None, [], page_title
+    end = page_html.find('<div id="article-ad"', start)
+    region = page_html[start:end if end > 0 else len(page_html)]
+    dl_parts: list[str] = []
+    for m in _SEESAA_POST_RE.finditer(region):
+        head = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', '', m.group(1)))).strip()
+        dl_parts.append(f'<dt>{html.escape(head, quote=False)}</dt><dd>{m.group(2)}</dd>')
+    text_content = None
+    if dl_parts:
+        posts = _extract_dt_dd_posts('<dl>' + ''.join(dl_parts) + '</dl>',
+                                     author_name, author_only)
+        if posts:
+            text = '\n\n'.join(posts)
+            text_content = '\n'.join(ln.strip(' ') for ln in text.split('\n'))
+
+    nav_links: list[dict] = []
+    if text_content:
+        try:
+            nav_links = _seesaa_nav(page_html, base_url, page_title)
+        except Exception:
+            nav_links = []
+    return text_content, nav_links, page_title
+
+
+# ════════════════════════════════════════════════════════════════
 #  公開入口
 # ════════════════════════════════════════════════════════════════
 
@@ -2596,6 +2804,7 @@ _DOMAIN_PARSERS: dict[str, callable] = {
     'blog.livedoor.jp': _parse_livedoor,
     'blog.fc2.com': _parse_fc2blog,
     'blog105.fc2.com': _parse_fc2blog,
+    'blog134.fc2.com': _parse_fc2blog,
     'blog136.fc2.com': _parse_fc2blog,
     'yaruonichijou.com': _parse_fc2blog,
     'yaruobook.jp': _parse_yaruobook,
@@ -2608,6 +2817,7 @@ _DOMAIN_PARSERS: dict[str, callable] = {
     'touhouyaruosure.com': _parse_touhouyaruosure,
     'yaruocheck.jp': _parse_yaruocheck,
     'yaruyomi.com': _parse_yaruyomi,
+    'seesaa.net': _parse_seesaa,
 }
 
 

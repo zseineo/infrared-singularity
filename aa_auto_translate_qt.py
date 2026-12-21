@@ -6,7 +6,7 @@
   下：左＝執行 Log（即時顯示 :func:`aa_auto_translate.run_auto_translate` 的進度）；
       右＝本批進度一覽（當前正在翻譯／已完成／已跳過），由協調器 ``on_event`` 驅動。
 
-「連線設定」（翻譯方式／Gem 網址／要求模型／換新對話次數／API 金鑰與 Prompt）改以
+「連線設定」（翻譯方式／Gemini 網址／要求模型／換新對話次數／API 金鑰與 Prompt）改以
 浮層面板呈現，由主視窗導覽列「⚙ 連線設定」鈕（返回首頁鈕右側）開合，作法比照
 網址讀取頁的「展開標題按鈕面板」。
 
@@ -149,8 +149,7 @@ _BACKEND_BTN_UNSEL = (
 # (顯示文字, 內部值)；內部值需與 aa_tool.gemini_web.model_matches 一致。
 _MODEL_OPTIONS: list[tuple[str, str]] = [
     ("Neon", "neon"),           # v3.35 取代 Pro（Gemini 選單的 3.1 Pro 換成 4 Neon／Deeper analysis）
-    ("Hydrogen", "hydrogen"),   # v3.24 取代 Flash（Gemini 選單的 3.6 Flash 換成 4 Hydrogen）
-    ("Flash-Lite", "flash-lite"),
+    ("Helium（氦）", "helium"),  # v3.62 取代 Hydrogen（選單「全天候貼心協助／氦」）；Flash-Lite 已從選單消失
     ("不檢查（任何模型都接受）", "any"),
 ]
 
@@ -454,7 +453,7 @@ class AutoTranslatePanel(QWidget):
                     "優先用瀏覽器翻譯；瀏覽器要求的模型額度用完時，改用連線設定裡的 API 繼續翻。\n"
                     "瀏覽器的模型選單會寫幾點恢復——記下那個時間，到了就開新對話切回瀏覽器\n"
                     "（讀不到時間就每 20 分鐘試一次）。API 也用完時，等到瀏覽器恢復再接著翻。\n"
-                    "需要 Gem 網址與 API 金鑰都設定好。")
+                    "需要 Gemini 網址與 API 金鑰都設定好。")
             self._backend_btns[value] = b
             bk_hl.addWidget(b)
         # 送出方式（只在瀏覽器模式顯示）：某些時段 Gemini 會擋「程式產生的點擊／按鍵」，
@@ -594,7 +593,7 @@ class AutoTranslatePanel(QWidget):
         self.debug_log_cb.setToolTip(
             "勾選後，每次執行會在設定資料夾的 debug_logs 產生一份詳細記錄檔，\n"
             "回報問題時把它（和同名的截圖）附上：\n"
-            "・每一步的時間點與耗時（開 Gem、填字、送出、等回覆…）\n"
+            "・每一步的時間點與耗時（開 Gemini 頁面、填字、送出、等回覆…）\n"
             "・頁面健康度（回應延遲、元素數量、記憶體）與系統可用記憶體\n"
             "・瀏覽器崩潰、頁面錯誤、被導向等事件\n"
             "・錯誤的完整訊息與當下畫面截圖\n"
@@ -606,10 +605,10 @@ class AutoTranslatePanel(QWidget):
         btn_debug_dir.clicked.connect(self._open_debug_dir)
         btn_hl.addWidget(btn_debug_dir)
         # 手動測試瀏覽器（勾 Debug Log 才顯示）：用與自動翻譯相同的 profile／啟動參數
-        # 開 Gem，讓使用者在同一個瀏覽器手動送訊息，對照被擋是瀏覽器還是自動操作的問題。
+        # 開 Gemini 網址，讓使用者在同一個瀏覽器手動送訊息，對照被擋是瀏覽器還是自動操作的問題。
         self.btn_manual_browser = QPushButton("🧪 開啟測試瀏覽器")
         self.btn_manual_browser.setToolTip(
-            "用與自動翻譯完全相同的瀏覽器（同一個登入資料、同樣的啟動參數）開啟 Gem 網址，\n"
+            "用與自動翻譯完全相同的瀏覽器（同一個登入資料、同樣的啟動參數）開啟 Gemini 網址，\n"
             "程式不做任何操作，讓你手動貼上、送出做對照：\n"
             "・手動送也會被擋 → 問題在瀏覽器本身\n"
             "・手動送不會被擋 → 問題在自動化的操作方式\n"
@@ -674,7 +673,7 @@ class AutoTranslatePanel(QWidget):
         self._build_conn_panel()
 
     def _build_conn_panel(self) -> None:
-        """連線設定浮層：翻譯方式／Gem 網址／要求模型／換新對話次數／API 金鑰、模型、Prompt。
+        """連線設定浮層：翻譯方式／Gemini 網址／要求模型／換新對話次數／API 金鑰、模型、Prompt。
 
         作法比照網址讀取頁的「展開標題按鈕面板」——`self` 的浮層子元件，預設隱藏，
         由主視窗導覽列「⚙ 連線設定」鈕呼叫 :meth:`toggle_conn_panel` 開合。
@@ -711,14 +710,17 @@ class AutoTranslatePanel(QWidget):
         v.addLayout(form)
 
         self.gem_edit = QLineEdit()
-        self.gem_edit.setPlaceholderText("https://gemini.google.com/gem/...")
-        form.addRow("Gemini Gem 網址：", self.gem_edit)
+        self.gem_edit.setPlaceholderText("https://gemini.google.com/app（也可填 Gem 網址）")
+        # v3.62：Gemini 網頁版已沒有 Gem（改用 Skill 等），欄位改名「Gemini 網址」；設定鍵仍是 gemini_gem_url
+        form.addRow("Gemini 網址：", self.gem_edit)
 
-        self.use_gem_cb = QCheckBox("瀏覽器模式使用 Gem（不發送 Prompt 2）")
+        # v3.62：原名「瀏覽器模式使用 Gem（不發送 Prompt 2）」；網頁版已沒有 Gem，只改文字、行為不變
+        # （設定鍵仍是 browser_use_gem，勾選＝不送 Prompt 2）
+        self.use_gem_cb = QCheckBox("瀏覽器模式不發送 Prompt 2")
         self.use_gem_cb.setToolTip(
             "本核取框只影響「翻譯 Prompt 2」在瀏覽器模式是否送出：\n"
-            "  勾選 → 瀏覽器模式靠 Gem 內建 Prompt，不送出 Prompt 2。\n"
-            "  取消勾選 → 瀏覽器模式會附加 Prompt 2。\n"
+            "  勾選 → 不送出 Prompt 2（翻譯指令已設定在 Gemini 網頁端，例如 Skill、Gem 時勾選）。\n"
+            "  取消勾選 → 附加 Prompt 2 在每個新對話第一則訊息的開頭。\n"
             "「翻譯 Prompt 1」在瀏覽器模式『一律不送』，不受此選項影響。\n"
             "API 模式一律會送出 Prompt 1＋Prompt 2，不受此選項影響。")
         form.addRow("", self.use_gem_cb)
@@ -816,6 +818,7 @@ class AutoTranslatePanel(QWidget):
             "也可直接輸入其他值（原樣送出）。各供應商分開記住。\n"
             "  • Gemini：thinkingLevel（minimal／low／medium／high／xhigh；\n"
             "    各型號不同，例：gemini-3.8-flash 不收 minimal；\n"
+            "    gemini-helium 收 minimal／low／medium／high（預設）／xhigh；\n"
             "    gemini-4-hydrogen 收 low／medium／high（預設）／xhigh、不收 minimal）\n"
             "  • OpenAI：reasoning_effort（none＝不推理／low／medium／high／xhigh）\n"
             "  • Claude：effort（low／medium／high／xhigh／max；Haiku 4.5 不支援）\n"
@@ -881,19 +884,19 @@ class AutoTranslatePanel(QWidget):
             "慢速／長輸出的模型翻長篇 AA 時可能需要 1200 秒以上。")
         form.addRow("API 逾時：", self.api_timeout_spin)
 
-        # 翻譯 Prompt（兩段）——區塊 1：僅 API 送出；區塊 2：API 送，瀏覽器於未勾選
-        # 「使用 Gem」時也送（即「不送出 Prompt」的核取框為未勾選時）。
+        # 翻譯 Prompt（兩段）——區塊 1：僅 API 送出；區塊 2：API 送，瀏覽器於
+        # 「瀏覽器模式不發送 Prompt 2」核取框未勾選時也送。
         self.api_only_prompt_edit = QPlainTextEdit()
         self.api_only_prompt_edit.setPlaceholderText(
             "（區塊 1）僅 API 模式送出。瀏覽器模式『永遠不送』此區塊。\n"
-            "適合放：替代 Gem 內建人設的翻譯指令／角色設定（API 沒有 Gem 人設）。")
+            "適合放：翻譯指令／角色設定（瀏覽器模式的這部分放在 Gemini 網頁端的 Skill 等設定裡）。")
         self.api_only_prompt_edit.setFixedHeight(120)
         form.addRow("翻譯 Prompt 1：", self.api_only_prompt_edit)
 
         self.api_prompt_edit = QPlainTextEdit()
         self.api_prompt_edit.setPlaceholderText(
-            "（區塊 2）API 模式一律送出；瀏覽器模式僅在『使用 Gem（不發送 Prompt）』\n"
-            "核取框未勾選時送出（會附加在每個新對話的第一則訊息開頭）。\n"
+            "（區塊 2）API 模式一律送出；瀏覽器模式僅在『瀏覽器模式不發送 Prompt 2』\n"
+            "未勾選時送出（會附加在每個新對話的第一則訊息開頭）。\n"
             "適合放：兩種模式共用的補充指令／格式要求。")
         self.api_prompt_edit.setFixedHeight(120)
         form.addRow("翻譯 Prompt 2：", self.api_prompt_edit)
@@ -1438,9 +1441,9 @@ class AutoTranslatePanel(QWidget):
         if not url:
             self._main.show_status("⚠️ 請填入起始網址（或設定手動網址清單）", "#f39c12")
             return None
-        # Gem 網址僅用到瀏覽器時必填；API 模式不需要 Gem
+        # Gemini 網址僅用到瀏覽器時必填；API 模式不需要
         if backend in ("browser", "hybrid") and not gem:
-            self._main.show_status("⚠️ 請填入 Gemini Gem 網址", "#f39c12")
+            self._main.show_status("⚠️ 請填入 Gemini 網址", "#f39c12")
             return None
         if not out_dir:
             self._main.show_status("⚠️ 請選擇輸出資料夾", "#f39c12")

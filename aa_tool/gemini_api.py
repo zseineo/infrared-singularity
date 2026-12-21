@@ -51,8 +51,11 @@ from .gemini_web import (
 # 設定檔存著已廢除的型號時，讀取時改成預設（settings_manager.RETIRED_API_MODELS）。
 # v3.27：加入 gemini-4-hydrogen（2026-11 GA，Google 文件的 model code；thinkingLevel 收
 # low／medium／high（預設）／xhigh，不收 minimal；最大輸出預設 65,536 tokens）。
+# v3.62：加入 gemini-helium（2026-12-18 上線，取代 Hydrogen；型號不再帶世代數字「4」；
+# thinkingLevel 收 minimal／low／medium／high（預設）／xhigh）。
 API_MODELS = [
     "gemini-3.8-flash",
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.6-flash",
     "gemini-3.1-pro",

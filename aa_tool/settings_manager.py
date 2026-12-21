@@ -307,8 +307,8 @@ class AppCache:
     # （只控制 gemini_api_system_prompt 那一段；gemini_api_only_prompt 在瀏覽器模式一律不送）。
     # 預設 True（多數使用者用 Gem）。
     browser_use_gem: bool = True
-    # 要求的 Gemini 模型：neon / hydrogen / flash-lite / any（v3.24 起 hydrogen 取代 flash、
-    # v3.35 起 neon 取代 pro）。
+    # 要求的 Gemini 模型：neon / helium / any（v3.24 起 hydrogen 取代 flash、
+    # v3.35 起 neon 取代 pro、v3.62 起 helium 取代 hydrogen 與 flash-lite）。
     # 翻譯中若偵測到模型與此不符，整批自動中止（讀不到模型字串時不阻擋，會在 Log 警告）。
     gemini_required_model: str = "neon"
 
@@ -647,8 +647,9 @@ class SettingsManager:
                 cache.auto_translate_auto_number))
             cache.gemini_required_model = str(data.get(
                 'gemini_required_model', cache.gemini_required_model) or "neon")
-            if cache.gemini_required_model == "flash":   # v3.24：Gemini 以 4 Hydrogen 取代 3.6 Flash
-                cache.gemini_required_model = "hydrogen"
+            # v3.24：4 Hydrogen 取代 3.6 Flash；v3.62：Helium 取代 Hydrogen，選單也沒有 Flash-Lite 了
+            if cache.gemini_required_model in ("flash", "hydrogen", "flash-lite"):
+                cache.gemini_required_model = "helium"
             if cache.gemini_required_model == "pro":     # v3.35：Gemini 以 4 Neon 取代 3.1 Pro
                 cache.gemini_required_model = "neon"
             cache.translate_backend = str(data.get(

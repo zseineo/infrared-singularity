@@ -3,6 +3,13 @@
 以版號為單位彙整每次更新的摘要。最新版本置於最上方。
 逐筆技術細節請見 git commit 歷史；本檔僅記人類可讀的更新重點。
 
+## v3.62
+
+- 自動翻譯（瀏覽器模式）：對應 Gemini 的模型更新——Helium 取代 Hydrogen。「要求模型」改成 **Neon／Helium（氦）／不檢查**（選單已沒有 Hydrogen 與 Flash-Lite，舊設定會自動改成 Helium）；中文介面的 Helium 顯示為「氦」，現在認得到。
+- 自動翻譯（瀏覽器模式）：修正新版選單的型號拿掉「4」之後，自動切換到 Neon 失敗、卡在等待額度的問題。
+- 自動翻譯（API）：模型清單新增 `gemini-helium`。
+- 連線設定：Gemini 網頁版已沒有 Gem，「瀏覽器模式使用 Gem（不發送 Prompt 2）」改名為「**瀏覽器模式不發送 Prompt 2**」、「Gemini Gem 網址」改名為「**Gemini 網址**」，相關說明文字一併更新。只改文字，原本的設定照舊。
+
 ## v3.61
 
 - 讀網址：新增支援 **seesaa.net（daikaihou.seesaa.net）** 與 **blog134.fc2.com（やるぽん！）**。

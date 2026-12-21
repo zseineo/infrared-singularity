@@ -138,6 +138,16 @@ def policy_error(policy: dict, key: str, msg: str, *, busy_cls: type,
     return busy_cls(msg + note) if choice == "retry" else GeminiWebError(msg + note)
 
 
+# 各型號在不同介面語言的寫法（全小寫比對）。v3.62：繁中介面 Helium 顯示「氦」；
+# Neon／Carbon 目前顯示英文，中文名先備著（元素週期表名稱：氖／碳／氫）。
+_MODEL_ALIASES: dict[str, tuple[str, ...]] = {
+    "neon": ("neon", "氖"),
+    "helium": ("helium", "氦"),
+    "carbon": ("carbon", "碳"),
+    "hydrogen": ("hydrogen", "氫", "氢"),
+}
+
+
 def model_matches(detected: str, required: str) -> bool:
     """判斷讀到的模型字串是否符合要求。
 
@@ -145,8 +155,11 @@ def model_matches(detected: str, required: str) -> bool:
       - ``""`` / ``"any"`` → 不檢查，永遠視為符合
       - ``"neon"``       → 字串含 ``neon``（v3.35：Gemini 以「4 Neon」（Deeper analysis）取代 3.1 Pro，
         原本的 ``"pro"`` 選項改成這個；舊設定的 ``"pro"`` 讀取時轉成 ``"neon"``）
-      - ``"hydrogen"``   → 字串含 ``hydrogen``（v3.24：Gemini 以「4 Hydrogen」取代 3.6 Flash，
-        原本的 ``"flash"`` 選項改成這個；舊設定的 ``"flash"`` 讀取時轉成 ``"hydrogen"``）
+      - ``"helium"``     → 字串含 ``helium`` 或「氦」（v3.62：Gemini 以 Helium（Everyday help／全天候貼心協助）
+        取代 Hydrogen；**中文介面顯示中文名「氦」**，Neon／Carbon 則顯示英文。舊設定的
+        ``"hydrogen"``／``"flash"``／``"flash-lite"`` 讀取時轉成 ``"helium"``）
+      - ``"carbon"``     → 字串含 ``carbon`` 或「碳」（選單的「程式編寫與複雜任務」，AI Pro 是鎖住的）
+      - ``"hydrogen"``   → 字串含 ``hydrogen`` 或「氫／氢」（v3.24～v3.61 的選項，保留比對）
       - ``"flash-lite"`` → 字串含 ``flash`` 且含 ``lite``
 
     讀不到模型字串（``detected`` 為空）時回 True（不阻擋，但會在 Log 顯示警告）；
@@ -157,12 +170,10 @@ def model_matches(detected: str, required: str) -> bool:
     if not detected:
         return True  # 讀不到不阻擋，由 Log 警告提示使用者
     d = detected.lower()
-    if required == "neon":
-        return "neon" in d
+    if required in _MODEL_ALIASES:
+        return any(a in d for a in _MODEL_ALIASES[required])
     if required == "flash-lite":
         return "flash" in d and "lite" in d
-    if required == "hydrogen":
-        return "hydrogen" in d
     return True  # 未知 required 值 → 不阻擋
 
 
@@ -235,7 +246,7 @@ DEFAULT_SELECTORS: dict[str, list[str]] = {
 # 不確定顯示的是名稱還是說明字）；舊名「低點／高點」保留相容。
 THINKING_LEVELS = {"low": "低", "medium": "中等", "high": "高"}
 _THINKING_LEVEL_RE = {
-    "low": re.compile(r"^(?:低點?|高效|low|efficient)$", re.I),
+    "low": re.compile(r"^(?:低點?|(?:快速)?高效|low|efficient)$", re.I),   # v3.62 說明字改「快速高效」
     "medium": re.compile(r"^(?:中等?|適中|适中|medium|balanced)$", re.I),
     "high": re.compile(r"^(?:高點?|詳盡|详尽|high|thorough)$", re.I),
 }
@@ -246,13 +257,19 @@ _THINKING_SUBMENU_RE = re.compile(r"思考|thinking|推理", re.I)
 # 型號移到第二行（「3.5 Flash-Lite」「3.6 Flash」「3.1 Pro」）；模型按鈕只顯示「Flash-Lite」，
 # 不再顯示思考程度。以「版本數字＋空白開頭」的那一行當型號，沒有才退回首行（舊版面）。
 _MODEL_NAME_LINE_RE = re.compile(r"^\d+(?:\.\d+)*\s+\S")
+# v3.62（2026-12 Helium 上線）：型號拿掉世代數字（「Deeper analysis\nNeon」「Everyday help\nHelium」），
+# 上面的「數字開頭」認不出來 → 再找含已知型號字樣的那一行。Gemini 換新型號名時在這裡補。
+_MODEL_KEYWORD_RE = re.compile(
+    r"\b(?:neon|helium|carbon|hydrogen|flash|pro|ultra|auto)\b|[氦氖碳氫氢]", re.I)
 
 
 def model_name_of_item(text: str) -> str:
-    """模型選單項目文字中的型號那一行（「快速解答\n3.5 Flash-Lite」→「3.5 Flash-Lite」）。"""
+    """模型選單項目文字中的型號那一行（「快速解答\n3.5 Flash-Lite」→「3.5 Flash-Lite」、
+    「Deeper analysis\nNeon」→「Neon」）。都認不出來才退回首行（舊版面）。"""
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     return next((ln for ln in lines if _MODEL_NAME_LINE_RE.match(ln)),
-                lines[0] if lines else "")
+                next((ln for ln in lines if _MODEL_KEYWORD_RE.search(ln)),
+                     lines[0] if lines else ""))
 
 # 額度上限訊息關鍵字（命中即視為撞額度，全小寫比對）。
 # 刻意只收「具體片語」，不收「額度」「升級」等單詞 —— 那些會出現在 Gemini 常駐
@@ -1814,7 +1831,8 @@ class GeminiWebSession:
             # 模型字串通常很短（如 "2.5 Pro"、"Gemini 2.5 Pro"），過長視為命中錯元素。
             if 1 <= len(text) <= 60 and any(
                 kw in text.lower() for kw in
-                ("pro", "flash", "hydrogen", "neon", "ultra", "gemini",
+                ("pro", "flash", "hydrogen", "helium", "carbon", "neon", "ultra", "gemini",
+                 "氦", "氖", "碳", "氫", "氢",
                  "2.5", "3.0", "3.1", "3.5", "3.6")
             ) or (sel.startswith("bard-mode-switcher") and 1 <= len(text) <= 30):
                 return " ".join(text.split())

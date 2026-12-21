@@ -72,7 +72,7 @@ from aa_edit_qt import EditWindow, load_bundled_fonts
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.61"
+APP_VERSION = "3.62"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -1087,7 +1087,7 @@ class MainWindow(QMainWindow):
         self._nav_conn_btn = _make_btn("⚙ 連線設定", "#6f42c1", "#5a32a3",
                                        font=_ui_font(11), width=100)
         self._nav_conn_btn.setFixedHeight(28)
-        self._nav_conn_btn.setToolTip("切換翻譯方式（瀏覽器／API）、Gem 網址、模型與 API 金鑰")
+        self._nav_conn_btn.setToolTip("切換翻譯方式（瀏覽器／API）、Gemini 網址、模型與 API 金鑰")
         self._nav_conn_btn.clicked.connect(self._toggle_auto_conn_panel)
         self._nav_conn_btn.hide()
         hl.addWidget(self._nav_conn_btn)

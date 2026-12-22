@@ -820,6 +820,11 @@ def _expand_boundary(line: str, start: int, end: int,
             return True
         return _is_valid_char(ch)
 
+    def fraction_slash(i: int) -> bool:
+        # 夾在兩個數字中間的斜線是分數（「1/10を容易く」「体力が1/3以下」）
+        return (line[i] in '/／' and 0 < i < len(line) - 1
+                and line[i - 1].isdigit() and line[i + 1].isdigit())
+
     in_region = _in_dialogue_region(line, start, end)
     # 向左
     while start > 0:
@@ -827,7 +832,8 @@ def _expand_boundary(line: str, start: int, end: int,
         if ch in (' ', '　'):
             # 只要遇到空白就停（連續空白 / AA padding 邊界）
             break
-        if not (ok(ch) or (in_region and ch in '()')):
+        if not (ok(ch) or (in_region and ch in '()')
+                or fraction_slash(start - 1)):
             break
         start -= 1
     # 向右
@@ -835,7 +841,8 @@ def _expand_boundary(line: str, start: int, end: int,
         ch = line[end]
         if ch in (' ', '　'):
             break
-        if not (ok(ch) or (in_region and ch in '─━()')):
+        if not (ok(ch) or (in_region and ch in '─━()')
+                or fraction_slash(end)):
             break
         end += 1
     # 句子後面緊接（無空白）一整段半形片假名、且該段一路到空白或行尾：那是台詞的
@@ -1226,7 +1233,9 @@ def _score_candidate(text: str, line: str, start: int, end: int,
                         and not _MIXED_SMALL_VOWELS_RE.search(m.group(0))
                         for m in _LONG_HIRA_RUN_RE.finditer(text))
         # 成對術語括號也不殺（「【２年後】」：２/年/後 全是單字元詞）
-        if (not in_multi_seg_region and not long_hira
+        # 對話框內也不殺（「|　蟀谷を　|」「＜ちゅっ＞」：罕用詞與狀聲詞不在詞典，
+        # 而位置已是強證據）
+        if (not in_multi_seg_region and not long_hira and not is_box_bounded
                 and not is_bracket_term and _janome_signal(core) < 0):
             s = t - 1
     return s
@@ -1362,6 +1371,10 @@ def _aa_veto(text: str) -> 'str | None':
         return 'AA 的手（と…つ）'
     if _AA_ONLY_KANJI_RE.search(text):
         return '含 AA 專用漢字（沁仡笊弋… 這類只當筆畫用的字）'
+    # 結尾落單的半形撇號（「くしし'」「人し'」「込、ゞ'」）：台詞的撇號成對出現
+    if (text.endswith("'") and text.count("'") == 1
+            and len(_LETTER_RE.findall(text)) <= 5):
+        return "短句結尾是落單的「'」（AA 筆畫）"
     # 「丶」落在漢字區段但是 AA 筆畫，不算實字
     letters = [c for c in _LETTER_RE.findall(text) if c != '丶']
     # 同一個漢字重複且沒有別的實字（「丁丁！」「人人」）：日文的疊字寫「々」
@@ -1529,6 +1542,46 @@ def _dialogue_region(line: str) -> 'tuple[int, int, bool] | None':
     return start, end, has_gap
 
 
+# 點線泡泡框的一列（「　　: :追撃して　 : : .　　／」）：左右邊框都是「: :」，左框前面
+# 是行首或 ≥2 個空白、右框後面是空白或行尾。框內不含半形冒號。
+_DOT_BOX_RE = re.compile(
+    r'(?:^|(?<=\s\s)):\s:(?!:)([^:]+):\s:(?=\s|$)')
+
+
+# 框內首尾的填充點點（「: :. 　（海軍を…）　: :」）：與內容隔著空白的 1~2 個點
+_DOT_BOX_LEAD_PAD_RE = re.compile(r'\s*(?:[.．]{1,2}\s+)?')
+_DOT_BOX_TAIL_PAD_RE = re.compile(r'(?:\s+[.．]{1,2})?\s*$')
+
+
+@lru_cache(maxsize=4096)
+def _dot_boxes(line: str) -> tuple:
+    """行內每個點線泡泡框的內容區間（去頭尾空白與填充點點）。
+
+    「: :」本身在 AA 圖裡到處都是，靠內容把關：非空白字元必須全是合法內文字元或
+    半形片假名、且至少有 1 個假名。原文中符合框形而內容是 AA 的，不是含 `/|_{` 這類
+    筆畫就是沒有假名。
+    """
+    out = []
+    for m in _DOT_BOX_RE.finditer(line):
+        inner = m.group(1)
+        lead = _DOT_BOX_LEAD_PAD_RE.match(inner).end()
+        text = inner[lead:_DOT_BOX_TAIL_PAD_RE.search(inner, lead).start()]
+        if (_KANA_LETTER_RE.search(text)
+                and all(c.isspace() or _is_valid_char(c)
+                        or c in _HALFWIDTH_KANA_CHARS for c in text)):
+            s = m.start(1) + lead
+            out.append((s, s + len(text)))
+    return tuple(out)
+
+
+def _dot_box_at(line: str, start: int, end: int) -> 'tuple[int, int] | None':
+    """候選 [start, end) 所在的點線泡泡框內容區間；不在框內回傳 None。"""
+    for s, e in _dot_boxes(line):
+        if s <= start and end <= e:
+            return s, e
+    return None
+
+
 # symbol_regex 未收錄、但確定是 AA 筆畫的字元（`_embedded_in_aa` 用）
 _AA_STROKE_CHARS = set('`´^{}=_/\\~¨\'"-‐')
 
@@ -1540,7 +1593,11 @@ def _embedded_in_aa(line: str, start: int, end: int,
     AA 筆畫＝AA 噪聲（半形片假名／AA 標點／symbol_regex 命中）或
     `_AA_STROKE_CHARS`；對話框記號不算。刻意採正面表列 — 台詞常被 ♥♪×＝
     這類符號夾住（「♥あっ♥」「×２だよ、閣下❤」），那不是 AA。
+    緊貼點線泡泡框的邊框（「: :言うの！？: :」）也不算。
     """
+    if _dot_box_at(line, start, end) is not None:
+        return False
+
     def aa(ch: str) -> bool:
         return (ch not in _DIALOGUE_LEFT_MARKERS
                 and ch not in _DIALOGUE_RIGHT_MARKERS
@@ -1608,7 +1665,10 @@ def _is_dialogue_box_bounded(line: str, start: int, end: int) -> bool:
     用途：捕捉「│一旦止め―――│」「＜起きた.│」「｜（…………あ、ダメだ）|」
     這類對話框內的合法日文 — 候選因鄰近 `│|｜` 邊框會被 `_local_aa_density`
     判定為高 AA 密度而誤殺，此機制把這種「自帶 AA 邊界」情境視為強信號。
+    點線泡泡框（`_dot_boxes`）同樣算對話框。
     """
+    if _dot_box_at(line, start, end) is not None:
+        return True
     # 重框線表格列（「┃　ヘラクレス　　ﾓﾝｽﾀｰ　┃」）：候選左右各有一條重框線即算
     # 框內 — AA 筆畫不用 ┃║，同一列有多欄時候選不會緊鄰邊框。
     if (any(c in '┃║' for c in line[:start])
@@ -1725,9 +1785,17 @@ def _extend_to_neighbors(line: str, s: int, e: int,
       的單字筆畫（「ノ　ノ」「つ　.＞」）後面接不出通過篩選的候選；單一片假名不收
       （「ハ　　『回復量…』」的 ハ 是 AA 筆畫），AA 用字也排除。
 
+    - **點線泡泡框**（「: :ﾋﾟｸ師妹が : : .」）：框內沒有寬間隔時整段併入。
+
     回傳 (s, e, 併入原因清單)。
     """
     why: list[str] = []
+    box = _dot_box_at(line, s, e)
+    if box is not None:
+        # 框內已確認全是台詞；中間有寬間隔（≥3 空白）的才維持分開
+        if box != (s, e) and not re.search(r'\s{3,}', line[box[0]:box[1]]):
+            return box[0], box[1], ['點線泡泡框內整段']
+        return s, e, why
     m = _LEAD_HW_RUN_RE.search(line, 0, s)
     if (m and (m.start() == 0 or line[m.start() - 1].isspace())
             and len(set(m.group(0))) >= 2

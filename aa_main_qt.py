@@ -72,7 +72,7 @@ from aa_edit_qt import EditWindow, load_bundled_fonts
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.63"
+APP_VERSION = "3.64"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -1438,6 +1438,8 @@ class MainWindow(QMainWindow):
                              back_callback=self.show_batch_panel)
 
     def _on_batch_folder_change(self, folder: str) -> None:
+        if folder == self._batch_folder:
+            return
         self._batch_folder = folder
         self.schedule_save()
 
@@ -4225,6 +4227,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_editor_unsaved():
             event.ignore()
             return
+        # 批次搜尋也是內嵌的；資料夾欄打完字直接關程式時還沒觸發 editingFinished
+        if self._batch_window is not None:
+            self._batch_window.sync_folder()
         self.save_cache()
         p = self._translate_panel
         cur_g = self._count_nonempty(p.get_glossary_text())

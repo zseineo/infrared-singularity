@@ -187,7 +187,7 @@ class BatchSearchWindow(QMainWindow):
 
         self.folder_entry = QLineEdit()
         self.folder_entry.setFont(self.ui_small_font)
-        self.folder_entry.editingFinished.connect(self._start_prefetch)
+        self.folder_entry.editingFinished.connect(self._on_folder_edited)
         folder_row.addWidget(self.folder_entry, 1)
 
         btn_browse = make_button("瀏覽…", color="#6c757d", hover="#5a6268",
@@ -474,7 +474,17 @@ class BatchSearchWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "選取 HTML 檔案所在的資料夾")
         if folder:
             self.folder_entry.setText(folder)
-            self._start_prefetch()
+            self._on_folder_edited()
+
+    def _on_folder_edited(self) -> None:
+        self.sync_folder()
+        self._start_prefetch()
+
+    def sync_folder(self) -> None:
+        """把目前的資料夾回報給主程式記住；空白或不存在的路徑不回報，保留上次的。"""
+        folder = self.folder_entry.text().strip()
+        if self._on_folder_change is not None and folder and os.path.isdir(folder):
+            self._on_folder_change(folder)
 
     def _on_subfolder_toggled(self, checked: bool) -> None:
         if self._on_subfolders_change is not None:

@@ -17,5 +17,5 @@
     - **拆分標記 `\X`**：術語行中若在某個分隔字元前加上反斜線 `\`，該條目會被展開成多條子條目。規則：偵測 key 中最前面的 `\X`（X 為任意字元），以 `\X` 為標記將 key 與 value 各自切割，切割數量須一致才展開，否則視為普通條目。對應 Function: `expand_glossary_entry(key, value)` in `aa_tool/translation_engine.py`。作用範圍：`parse_glossary`（術語表）、編輯器全文替換 `_replace_all`、批次搜尋快捷搜尋 `_parse_glossary_entries`。例：
         - `ライザリン\・シュタウト=萊莎琳\・斯托特` → `ライザリン=萊莎琳`、`シュタウト=斯托特`
         - 拆分後各部分執行 `strip()` 去除外圍空白。
-5.  **批次操作的行號偏移**: `batch_replace_all()` 採用「由下而上」或「由行尾至行首」逐筆替換策略，以避免替換後行號/字元位置偏移。新增類似功能時請維持此慣例（`adjust_all_bubbles()` 例外：不增減行數，且並排框必須由左到右）。
-6.  **URL 讀取功能**: `parse_page_html()`（於 `aa_tool/url_fetcher.py`）以 `_DOMAIN_PARSERS` 對應表分派到各網域專屬解析器 (`_parse_default` / `_parse_himanatokiniyaruo` / `_parse_fc2blog` / `_parse_yaruobook`)。新增網站支援時，需撰寫新的 `_parse_XXX` 函式並註冊至該對應表；若作者標頭格式不同，亦需擴充 `_is_author_post()` 的匹配規則。**未知網域**會自動依序嘗試所有解析器（預設優先），回傳第一個非空內文的結果；因此新網站若與既有格式類似，即使尚未註冊也可能直接可用。
+6.  **批次操作的行號偏移**: `BatchSearchWindow._replace_all_impl()` 由下而上、同一行由右往左逐筆替換，避免替換後位置偏移。新增類似功能時請維持此慣例（`adjust_all_bubbles()` 例外：不增減行數，且並排框必須由左到右）。
+7.  **URL 讀取功能**: `parse_page_html()`（於 `aa_tool/url_fetcher.py`）以 `_DOMAIN_PARSERS` 對應表分派到各網域專屬解析器 （清單見 §4.5）。新增網站支援時，需撰寫新的 `_parse_<站名>` 函式並註冊至該對應表；若作者標頭格式不同，亦需擴充 `_is_author_post()` 的匹配規則。**未知網域**會自動依序嘗試所有解析器（預設優先），回傳第一個非空內文的結果；因此新網站若與既有格式類似，即使尚未註冊也可能直接可用。

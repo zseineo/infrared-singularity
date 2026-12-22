@@ -14,7 +14,7 @@
 *   **index 3 — `UrlFetchWindow`**（網址讀取，來自 `aa_url_fetch_qt.py`，內嵌）
 *   **index 4 — `AutoTranslatePanel`**（自動翻譯，來自 `aa_auto_translate_qt.py`，內嵌）
 
-進入 sub-panel（edit/batch/url_fetch）時會顯示頂部 `nav_bar` 返回按鈕；所有面板均為 in-process，不開獨立視窗（詳見 4.5）。
+進入批次搜尋、網址讀取、自動翻譯面板時會顯示頂部 `_nav_bar` 返回列（編輯面板不顯示，用編輯器自己的「返回」鈕）；所有面板均為 in-process，不開獨立視窗（詳見 4.5）。
 
 主視窗工具列（`TranslatePanel._build_toolbar`）在「批次搜尋」按鈕右側另提供「編輯模式」按鈕，對應 `MainWindow.resume_edit_panel()`：若目前有開啟中的 `EditWindow`，會直接切回編輯面板，避免從編輯模式誤按返回後需要重新走流程。
 

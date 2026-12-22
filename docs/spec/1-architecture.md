@@ -2,7 +2,7 @@
 *   **檔案組成**:
     *   `aa_main_qt.py` — PyQt6 主視窗 (`MainWindow(QMainWindow)` + `TranslatePanel(QWidget)`)
     *   `aa_edit_qt.py` — PyQt6 HTML 編輯器 (`EditWindow`)，嵌入主視窗的 `QStackedWidget`
-    *   `aa_url_fetch_qt.py` — PyQt6 網址讀取視窗 (`UrlFetchWindow`)，以 subprocess 啟動
+    *   `aa_url_fetch_qt.py` — PyQt6 網址讀取面板 (`UrlFetchWindow`)，嵌入主視窗的 `QStackedWidget`
     *   `aa_batch_search_qt.py` — PyQt6 批次搜尋視窗 (`BatchSearchWindow`)，嵌入主視窗的 `QStackedWidget`
     *   `aa_wiki_name_dialog_qt.py` — PyQt6 Wiki 角色日中對照抓取 Dialog (`WikiNameDialog`)，非 modal 獨立對話框
     *   `aa_qt_font_test.py` — PyQt6 字型引擎驗證小工具（獨立測試用）

@@ -177,12 +177,6 @@ def model_matches(detected: str, required: str) -> bool:
     return True  # 未知 required 值 → 不阻擋
 
 
-def is_auto_model(detected: str) -> bool:
-    """模型按鈕顯示的是「自動」（Gemini 自己挑模型）：繁／簡／英介面。"""
-    d = (detected or "").lower()
-    return "自動" in d or "自动" in d or re.search(r"\bauto\b", d) is not None
-
-
 # ── DOM 選擇器（集中管理，Gemini 改版時改這裡）──
 # 每一項為「候選 selector 列表」，依序嘗試，取第一個命中的元素。
 DEFAULT_SELECTORS: dict[str, list[str]] = {
@@ -1027,8 +1021,8 @@ class GeminiWebSession:
         偵測到額度上限時丟 :class:`GeminiQuotaExceeded`。
         若 10 分鐘無回應，自動重開一個新對話再送一次；仍無回應丟
         :class:`GeminiStuck`。
-        回覆後模型已不符 ``required_model``（額度用完被自動降級）→ 捨棄這次回覆，
-        開新對話確認模型後重送一次；仍不符丟 :class:`GeminiModelMismatch`。
+        模型只在開新對話時確認／切換（``_ensure_model``）；v3.63 起不再於回覆後重讀模型
+        指示器判斷降級——新版介面送出後指示器一律顯示「自動」，實際仍是選定的模型。
         """
         if self._page is None:
             raise GeminiWebError("session 尚未 open()")
@@ -1052,36 +1046,10 @@ class GeminiWebSession:
                 raise GeminiStuck(
                     "Gemini 沒有回應（訊息沒送出，或卡住逾時），重開新對話後仍然如此")
         self._check_quota(reply)
-        # 額度用完時 Gemini 會在對話中途換模型，而模型只在開新對話時確認 → 每次
-        # 回覆後再讀一次。v3.57 起只有跳回「自動」才不採用這次回覆：開新對話
-        # （_ensure_model 會切回或等額度恢復）後重送。換成其他具名型號照常採用。
-        cur = self._downgraded_model()
-        if cur:
-            self._log(f"⚠️ 送出後模型跳回「{cur}」，不符需求「{self.required_model}」"
-                      "（可能額度用完）→ 這次回覆不採用，開新對話確認模型後重送…")
-            self.start_new_session()
-            reply = self._send_and_collect(prompt_text)
-            if not reply.strip():
-                raise GeminiStuck("模型降級後開新對話重送，仍無回應")
-            self._check_quota(reply)
-            cur = self._downgraded_model()
-            if cur:
-                raise GeminiModelMismatch(
-                    f"重送後模型仍為「{cur}」，不符需求「{self.required_model}」")
+        # v2.45～v3.62 在這裡重讀模型指示器、跳回「自動」就捨棄回覆重送（對話中途被降級）。
+        # 2026-12 新版介面送出後指示器一律顯示「自動」（實際仍是選定的模型），每次都誤判、
+        # 整批無法翻譯 → 移除。模型改為只在開新對話時由 _ensure_model 確認／切換。
         return reply
-
-    def _downgraded_model(self) -> str:
-        """對話中途模型跳回「自動」時回傳模型名，否則回空字串。
-
-        v3.57：只有跳回「自動」才算降級（使用者確認）。額度用完時 Gemini 也會把
-        Neon 換成別的具名型號（實測「Hydrogen 高」），那種回覆品質可接受，不再
-        捨棄重送；開新對話時 `_ensure_model` 仍照 required_model 檢查／切換。
-        """
-        req = self.required_model
-        if not req or req == "any":
-            return ""
-        model = self._read_current_model()
-        return model if model and is_auto_model(model) else ""
 
     def _send_and_collect(self, prompt_text: str) -> str:
         """填入 → 送出 → 等待生成完成 → 取最新回覆。內部計數已遞增。"""
@@ -1099,8 +1067,11 @@ class GeminiWebSession:
         # v3.13：Gemini 會把思考程度彈回「低」（2026-10-20 起每個新對話都要重切；
         # 使用者回報同一對話送出後也會），每次送出前都檢查。已相符只讀按鈕文字、不點選單。
         # 新對話的第一則剛由 _ensure_model 檢查過（open／開新對話／start_new_session），不重複。
+        # v3.63：2026-12 新版介面在同一對話送出後，模型按鈕會跳回「自動」，而「自動」沒有
+        # 思考程度子選單 → 只調思考程度會「找不到」。改成先確認模型（跳回自動就重選要求的
+        # 模型），再調思考程度；模型已相符時 _check_model 只讀按鈕文字、不點選單。
         if not first_in_chat:
-            self._ensure_thinking()
+            self._ensure_model()
         self._health("送出前")
         try:
             with self._timed("找輸入框"):

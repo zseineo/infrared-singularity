@@ -1050,6 +1050,7 @@ def run_auto_translate(
     print_summary: bool = True,
     debug_log: bool | None = None,
     app_version: str = "",
+    measurer=None,
 ) -> AutoResult:
     """從 ``start_url`` 起連續自動翻譯。
 
@@ -1125,6 +1126,8 @@ def run_auto_translate(
         健康度、錯誤完整 traceback 與截圖。路徑放在 `debug_log_path`，開頭也會印
         在 Log。None 時讀 cache 的 auto_translate_debug_log。
     app_version：寫進 Debug Log 表頭的程式版號（GUI 帶入）。
+    measurer：存檔字型的字寬量測器（`aa_tool.font_measure.FontMeasurer`），給
+        「右側 AA 對齊」以像素寬重排空白；None（CLI）時退回以全形=2、半形=1 估算。
     """
     log = progress or (lambda m: print(m))
     # CLI 直接執行時也要接收程式根目錄的舊設定（GUI 端啟動時已做過，重複呼叫無副作用）
@@ -1714,7 +1717,8 @@ def run_auto_translate(
                     append_mode=append_mode,
                     pad_right_aa=cfg.pad_right_aa,
                     symbol_regex_str=cfg.symbol_regex,
-                    glossary_avoid_aa=cfg.glossary_avoid_aa)
+                    glossary_avoid_aa=cfg.glossary_avoid_aa,
+                    measurer=measurer)
                 out_path = compute_chapter_filename(
                     effective_out_dir,
                     doc_title=doc_title,

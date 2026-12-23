@@ -189,6 +189,12 @@ class QtFontMeasurer:
     def measure(self, text: str) -> float:
         return self._fm.horizontalAdvance(text)
 
+
+def saved_html_measurer() -> QtFontMeasurer:
+    """存檔字型（見 _saved_html_qfont）的量測器。QFontMetricsF 不能跨執行緒共用，
+    背景執行緒要在該執行緒內自己建一個。"""
+    return QtFontMeasurer(_saved_html_qfont())
+
 _COLOR_SPAN_OPEN_RE = re.compile(r'<span\s+style="color:[^"]*">')
 _COLOR_SPAN_CLOSE = '</span>'
 
@@ -553,7 +559,7 @@ class EditWindow(QMainWindow):
         aa_font = _editor_qfont(self._font_family, self._font_size)
         aa_font.setStyleHint(QFont.StyleHint.TypeWriter)
         # 固定用存檔字寬，切換看稿字體時也不跟著變（見 _saved_html_qfont）
-        self._measurer = QtFontMeasurer(_saved_html_qfont())
+        self._measurer = saved_html_measurer()
 
         self.editor = CustomTextEdit()
         self.editor.setAcceptRichText(False)
@@ -3026,12 +3032,12 @@ class EditWindow(QMainWindow):
                 glossary,
                 translation_only=translation_only,
                 pad_right_aa=pad_right_aa, symbol_regex_str=symbol_regex_str,
-                glossary_avoid_aa=glossary_avoid_aa)
+                glossary_avoid_aa=glossary_avoid_aa, measurer=self._measurer)
             new_full = apply_translation(
                 self._original_text, new_extracted, new_ai, glossary,
                 translation_only=translation_only,
                 pad_right_aa=pad_right_aa, symbol_regex_str=symbol_regex_str,
-                glossary_avoid_aa=glossary_avoid_aa)
+                glossary_avoid_aa=glossary_avoid_aa, measurer=self._measurer)
         except Exception as e:
             self._set_status(f"❌ 套用失敗：{e}", "#dc3545")
             return

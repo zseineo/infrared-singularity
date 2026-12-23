@@ -1,8 +1,13 @@
 import re
 import unicodedata
+from typing import TYPE_CHECKING
 
+from .bubble_alignment import _MARKUP_RE, _make_padding
 from .constants import BORDER_CHARS, DEFAULT_SYMBOL_REGEX
 from .text_extraction import _BIDI_CONTROL_RE, _local_aa_density, aa_noise_ratio
+
+if TYPE_CHECKING:
+    from .font_measure import FontMeasurer
 
 
 def _disp_width(text: str) -> int:
@@ -144,14 +149,16 @@ def parse_glossary(glossary_str: str, *, kana_fold: bool = False) -> dict[str, s
 _RIGHT_AA_NOISE_THRESHOLD = 0.34
 # 緊接在被替換文字之後的「對話／括號收尾」字元 — 屬於文字本身的尾巴而非右側
 # 的 AA 圖（否則「　　「こんにちは」」這種以 `」` 結尾的對話行會被誤判）。
-_TRAILING_CLOSERS = set('」』）)】〕〉》｝}］]')
+_TRAILING_CLOSERS = set('」』）)】〕〉》｝}］]｣')
 
 # 純橫線字元（分隔線／表格線）。一整段非空白內容若只由這些字元組成，是排版
 # 用的分隔線而非 AA 圖，不應觸發右側補空白（例：`─── `）。
 _HORIZONTAL_RULE_CHARS = set('─━═╌╍┄┅┈┉╴╶╾╼-－‐‑‒–—―')
 
 # 右側殘留「假名文字」判定允許夾雜的括號（擬聲詞常加括號，如「（ﾅﾃﾞﾅﾃﾞ）」）。
-_KANA_TAIL_BRACKETS = set('（）()「」『』【】〈〉《》｛｝{}［］[]')
+_KANA_TAIL_BRACKETS = set('（）()「」『』【】〈〉《》｛｝{}［］[]｢｣')
+# 疊字符號在 AA 圖裡幾乎都是筆畫（如 `ヽ`、`ゝ`），不當假名文字。
+_KANA_ITERATION_MARKS = set('ヽヾゝゞ')
 
 
 def _tail_is_kana_text(tail: str) -> bool:
@@ -166,6 +173,8 @@ def _tail_is_kana_text(tail: str) -> bool:
     for ch in tail:
         if ch in (' ', '　') or ch in _KANA_TAIL_BRACKETS:
             continue
+        if ch in _KANA_ITERATION_MARKS:
+            return False
         cp = ord(ch)
         is_kana = (0x3040 <= cp <= 0x309F      # 平假名（含小書假名）
                    or 0x30A0 <= cp <= 0x30FF   # 片假名（含小書、長音 ー、・）
@@ -268,6 +277,319 @@ def _replace_with_padding(
         return ''.join(result)
     except Exception:
         return line.replace(original, translated)
+
+
+# ════════════════════════════════════════════════════════════════
+#  右側 AA 對齊（像素版）：pad_right_aa 開啟且有量測器時使用
+# ════════════════════════════════════════════════════════════════
+#
+# 以存檔字型（MS PGothic 16px）的實際像素寬重排空白：全形空白 11px、半形 5px、
+# 漢字 16px、假名 11～15px，用「全形=2、半形=1」估算會讓每行差上數 px 到十幾 px。
+#
+# 一行切成「段落（被翻譯的文字）＋段落之間的間隔」。間隔裡若有可見內容且與段落
+# 隔著空白，就是「錨點」（多半是 AA 圖或喊叫框的邊），重排後必須留在原本的 x：
+#   1. 只改錨點前那段空白的寬度，讓錨點回到原位。
+#   2. 譯文太長、空白吃到只剩 `min(原空白, 一個全形空白)` 仍不夠 → 把文字往左移，
+#      吃掉文字左邊的空白。同一段對話（相鄰行、起點 x 相近）一起移同樣的量，
+#      台詞左緣才不會參差。
+#   3. 左移也不夠 → 錨點前空白再吃到 0；仍不夠時錨點只好往右偏。
+
+_SPACE_CHARS = ' 　'
+# 段落之後仍屬「文字尾巴」的字元：收尾括號，以及提取沒帶進段落的句末驚嘆／問號、刪節號。
+_TEXT_TAIL_CHARS = _TRAILING_CLOSERS | set('!?！？…‥･・')
+# 段落之前仍屬「文字開頭」的字元：開頭括號（提取常不把它帶進段落）。左移時跟著文字走。
+_TEXT_HEAD_CHARS = set('「『（(【〔〈《｛{［[｢')
+# 同一段對話的相鄰行，文字起點的 x 容許差距（以全形空白寬為單位；續行常縮排一個「或全形空白）
+_BLOCK_X_TOLERANCE = 1.5
+# 同一段對話中間最多可夾幾行「文字所在區域全空白」的 AA 行（台詞閃避 AA 圖時常見）
+_BLOCK_MAX_SKIP = 2
+
+
+def _visible(text: str) -> str:
+    """去掉上色／隱藏標記後實際顯示的文字。"""
+    return _MARKUP_RE.sub('', text) if '<' in text else text
+
+
+def _split_after_segment(gap: str) -> tuple[str, str, str]:
+    """把段落右側的間隔切成 (lead, ws, rest)。
+
+    lead＝緊接的文字尾巴（收尾括號、句末符號）與標記；ws＝之後的連續空白（可夾標記）；
+    rest＝其餘（錨點內容，直到下一段落或行尾）。
+    """
+    i, n = 0, len(gap)
+    while i < n:
+        tag = _MARKUP_RE.match(gap, i)
+        if tag:
+            i = tag.end()
+        elif gap[i] in _TEXT_TAIL_CHARS:
+            i += 1
+        else:
+            break
+    j = i
+    while j < n:
+        tag = _MARKUP_RE.match(gap, j)
+        if tag:
+            j = tag.end()
+        elif gap[j] in _SPACE_CHARS:
+            j += 1
+        else:
+            break
+    return gap[:i], gap[i:j], gap[j:]
+
+
+def _split_trailing_space(piece: str) -> tuple[str, str, str]:
+    """段落左邊的 `piece` → (head, trailing, opener)。
+
+    opener＝緊貼段落的開頭括號（屬於文字）；trailing＝其前的連續空白（可夾標記），
+    即文字左移時可以吃的部分；head＝其餘（行首內容或左側 AA）。
+    """
+    marks: list[tuple[int, int, str]] = []  # 可見字元 (起點, 終點, 字元)
+    i, n = 0, len(piece)
+    while i < n:
+        tag = _MARKUP_RE.match(piece, i)
+        if tag:
+            i = tag.end()
+            continue
+        marks.append((i, i + 1, piece[i]))
+        i += 1
+    k = len(marks)
+    while k and marks[k - 1][2] in _TEXT_HEAD_CHARS:
+        k -= 1
+    open_at = marks[k][0] if k < len(marks) else n
+    j = k
+    while j and marks[j - 1][2] in _SPACE_CHARS:
+        j -= 1
+    cut = marks[j - 1][1] if j else 0
+    return piece[:cut], piece[cut:open_at], piece[open_at:]
+
+
+def _respace(region: str, pad: str) -> str:
+    """把只含空白與標記的 `region` 中的空白換成 `pad`；標記原樣保留，
+    `pad` 放在第一個空白原本的位置（沒有空白就放最後）。"""
+    out: list[str] = []
+    placed = False
+    i, n = 0, len(region)
+    while i < n:
+        tag = _MARKUP_RE.match(region, i)
+        if tag:
+            out.append(tag.group())
+            i = tag.end()
+            continue
+        if not placed:
+            out.append(pad)
+            placed = True
+        i += 1
+    if not placed:
+        out.append(pad)
+    return ''.join(out)
+
+
+def _make_left_padding(width: float, minimum: float, m: 'FontMeasurer') -> str:
+    """文字左移後左邊的填白：不超過 `width` 的最寬組合，且不產生相鄰半形空白
+    （貼到留言板會被壓成一格）。寬度不必精確——右側錨點的填白會補回差距；
+    湊不到 `minimum` 以上時改用最接近 `width` 的組合。"""
+    full, half = m.measure('　'), m.measure(' ')
+    best = (-1.0, 0, 0)
+    for n_half in range(11):
+        n_full = int((width - n_half * half) // full)
+        if n_full < n_half:
+            break
+        w = n_full * full + n_half * half
+        if w > best[0]:
+            best = (w, n_full, n_half)
+    w, n_full, n_half = best
+    if w < minimum:
+        return _make_padding(width, m)
+    return '　 ' * n_half + '　' * (n_full - n_half)
+
+
+def _is_layout_anchor(ws: str, rest: str,
+                      symbol_regex: 're.Pattern | None') -> bool:
+    """段落右側的 `rest` 是否要固定在原本的 x（見本節說明）。
+
+    - 含對話框邊框字元（`BORDER_CHARS`）→ 是。
+    - 純橫線分隔線、整段假名文字（擬聲詞）→ 否。
+    - 與段落隔著空白 → 是（AA 圖、喊叫框的邊、擬聲詞以外的旁白都留在原位）。
+    - 緊貼段落 → 只有像 AA 圖（`aa_noise_ratio` 達門檻）才是；否則多半是被切開
+      的同一句話（如 `」`、`!?」`）。
+    """
+    vis = _visible(rest)
+    if not vis.strip(_SPACE_CHARS):
+        return False
+    if any(c in vis for c in BORDER_CHARS):
+        return True
+    nospace = [c for c in vis if c not in _SPACE_CHARS]
+    if all(c in _HORIZONTAL_RULE_CHARS for c in nospace):
+        return False
+    if _tail_is_kana_text(vis):
+        return False
+    if _visible(ws):
+        return True
+    return (symbol_regex is not None
+            and aa_noise_ratio(vis, symbol_regex) >= _RIGHT_AA_NOISE_THRESHOLD)
+
+
+def _plan_line_layout(line: str, items: list[tuple[str, str]], width,
+                      full: float, symbol_regex: 're.Pattern | None'):
+    """規劃一行的重排。`items` 為依 segment 順序的 (原文, 譯文)。
+
+    回傳 dict（gaps、譯文、各 run 的錨點與所需左移量），段落無法依序定位時回傳 None。
+    run＝兩個錨點之間的一組段落；每個 run 的文字可以吃左邊的空白往左移。
+    """
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for orig, _ in items:
+        k = line.find(orig, pos)
+        if k < 0:
+            return None
+        spans.append((k, k + len(orig)))
+        pos = k + len(orig)
+    n = len(items)
+    gaps = ([line[:spans[0][0]]]
+            + [line[spans[i][1]:spans[i + 1][0]] for i in range(n - 1)]
+            + [line[spans[-1][1]:]])
+    trans = [t for _, t in items]
+
+    runs: list[dict] = []
+    start = 0
+    for i in range(n):
+        lead, ws, rest = _split_after_segment(gaps[i + 1])
+        anchored = _is_layout_anchor(ws, rest, symbol_regex)
+        if not anchored and i < n - 1:
+            continue
+        run: dict = {'a': start, 'b': i, 'anchor': None, 'need': 0.0}
+        # 文字左邊可吃的空白：行首的空白可吃光；左邊有 AA／前一個錨點時至少留
+        # min(原空白, 一個全形空白)，避免文字貼上去。
+        before = gaps[0] if start == 0 else runs[-1]['anchor'][2]
+        head, trailing, _opener = _split_trailing_space(before)
+        trailing_w = width(trailing)
+        keep = (min(trailing_w, full)
+                if _visible(head).strip(_SPACE_CHARS) else 0.0)
+        run['slack'] = trailing_w - keep
+        run['keep'] = keep
+        run['x'] = width(line[:spans[start][0]])
+        if anchored:
+            run['anchor'] = (lead, ws, rest)
+            run['x_anchor'] = width(line[:spans[i][1]] + lead + ws)
+            body = ''.join(trans[k] + (gaps[k + 1] if k < i else '')
+                           for k in range(start, i + 1))
+            room = run['x_anchor'] - width(lead) - run['x'] - width(body)
+            run['need'] = max(0.0, min(width(ws), full) - room)
+        runs.append(run)
+        start = i + 1
+    return {'gaps': gaps, 'trans': trans, 'runs': runs}
+
+
+def _render_line_layout(plan: dict, shifts: list[float], width,
+                        m: 'FontMeasurer') -> str:
+    """依 `_plan_line_layout` 的規劃與各 run 的左移量組出新的一行。"""
+    gaps, trans, runs = plan['gaps'], plan['trans'], plan['runs']
+    out = ''
+    before = gaps[0]
+    for run, shift in zip(runs, shifts):
+        if shift > 0:
+            head, trailing, opener = _split_trailing_space(before)
+            pad = _make_left_padding(width(trailing) - shift, run['keep'], m)
+            before = head + _respace(trailing, pad) + opener
+        out += before
+        a, b = run['a'], run['b']
+        for k in range(a, b + 1):
+            out += trans[k]
+            if k < b:
+                out += gaps[k + 1]
+        if run['anchor'] is None:
+            out += gaps[b + 1]
+            before = ''
+            continue
+        lead, ws, rest = run['anchor']
+        out += lead
+        target = run['x_anchor'] - width(out)
+        out += _respace(ws, _make_padding(target, m) if target > 0 else '')
+        before = rest
+    return out + before
+
+
+def _layout_translated_lines(
+    source_lines: list[str],
+    orig_map: dict[str, str],
+    final_map: dict[str, str],
+    m: 'FontMeasurer',
+    symbol_regex: 're.Pattern | None',
+) -> set[int]:
+    """以像素寬重排有譯文的每一行（直接改寫 `source_lines`），回傳處理過的行索引。
+
+    段落無法依序定位的行不處理，由呼叫端走逐條替換。
+    """
+    def width(text: str) -> float:
+        return m.measure(_visible(text))
+
+    full = m.measure('　')
+    by_line: dict[int, list[tuple[int, str]]] = {}
+    for k, orig in orig_map.items():
+        if not orig:
+            continue
+        try:
+            ln_s, sg_s = k.split('-', 1)
+            idx, sg = int(ln_s) - 1, int(sg_s)
+        except (ValueError, IndexError):
+            continue
+        if 0 <= idx < len(source_lines):
+            by_line.setdefault(idx, []).append((sg, k))
+
+    plans: dict[int, dict] = {}
+    for idx, segs in by_line.items():
+        if not any(k in final_map for _, k in segs):
+            continue
+        segs.sort()
+        items = [(orig_map[k], final_map.get(k, orig_map[k])) for _, k in segs]
+        plan = _plan_line_layout(source_lines[idx], items, width, full,
+                                 symbol_regex)
+        if plan is not None:
+            plans[idx] = plan
+
+    # 每行第一個 run 的左移量以「同一段對話」為單位決定：相鄰行、文字起點相近。
+    # 全段一起移「最需要的那行」的量（受全段最小可移量限制），不夠的行再各自多移。
+    first_shift: dict[int, float] = {}
+    block: list[int] = []
+
+    def flush() -> None:
+        if not block:
+            return
+        heads = [plans[i]['runs'][0] for i in block]
+        common = min(max(r['need'] for r in heads),
+                     min(r['slack'] for r in heads))
+        for i, r in zip(block, heads):
+            first_shift[i] = max(common, min(r['need'], r['slack']))
+        block.clear()
+
+    def same_block(prev: int, idx: int) -> bool:
+        x_prev = plans[prev]['runs'][0]['x']
+        x = plans[idx]['runs'][0]['x']
+        if abs(x - x_prev) > full * _BLOCK_X_TOLERANCE:
+            return False
+        if idx - prev - 1 > _BLOCK_MAX_SKIP:
+            return False
+        # 中間夾的行：沒有提取段落、有可見內容，且文字所在的區域是空白
+        for j in range(prev + 1, idx):
+            line = _visible(source_lines[j])
+            body = line.lstrip(_SPACE_CHARS)
+            if j in by_line or not body:
+                return False
+            if width(line[:len(line) - len(body)]) < min(x, x_prev) - full:
+                return False
+        return True
+
+    for idx in sorted(plans):
+        if block and not same_block(block[-1], idx):
+            flush()
+        block.append(idx)
+    flush()
+
+    for idx, plan in plans.items():
+        shifts = [first_shift.get(idx, 0.0)] + [
+            min(r['need'], r['slack']) for r in plan['runs'][1:]]
+        source_lines[idx] = _render_line_layout(plan, shifts, width, m)
+    return set(plans)
 
 
 # 全形＋半形片假名（含長音 ー）；用於 glossary_avoid_aa 的「緊鄰片假名」判定。
@@ -705,6 +1027,7 @@ def apply_translation(
     pad_right_aa: bool = False,
     symbol_regex_str: 'str | None' = None,
     glossary_avoid_aa: bool = False,
+    measurer: 'FontMeasurer | None' = None,
 ) -> str:
     """執行翻譯替換：將提取的原文替換為翻譯文，套用術語表並自動補全形空白。
 
@@ -717,16 +1040,17 @@ def apply_translation(
             此模式下不補全形空白（替換結果一定比原文長）。
         translation_only: 為 True 時，術語表「只套用於譯文部分」；
             跳過最後對整份 source 的全域 glossary 覆蓋（AA 圖等未提取區域不變）。
-        pad_right_aa: 實驗性。為 True 時，除了「右側有對話框邊框字元」之外，
-            「右側剩餘內容像 AA 圖」（依 `symbol_regex_str` 與 `aa_noise_ratio`
-            判定，門檻見 `_RIGHT_AA_NOISE_THRESHOLD`）也會在譯文較短時補等量
-            全形空白，盡量讓右側 AA 圖維持原位置。
+        pad_right_aa: 為 True 時讓譯文右側的 AA 圖維持原位置。有 `measurer` 時
+            以存檔字型的像素寬重排每行空白（見 `_layout_translated_lines`）；
+            沒有時退回以「全形=2、半形=1」估算的逐條補／消空白
+            （`_replace_with_padding`）。
         symbol_regex_str: AA 符號正則字串（通常為主程式的 `symbol_regex`）；
             在 `pad_right_aa=True` 或 `glossary_avoid_aa=True` 時使用，
             None / 編譯失敗時退回 `DEFAULT_SYMBOL_REGEX`。
         glossary_avoid_aa: 實驗性。為 True 時，全域術語覆蓋階段會略過「疑似落在
             AA 圖上」的命中（見 `_glossary_hit_on_aa`），避免術語表把 AA 圖中
             剛好等於某術語 key 的片假名碎片誤替換掉。
+        measurer: 存檔字型（MS PGothic 16px）的字寬量測器；`pad_right_aa` 用。
 
     Returns:
         替換後的完整文本
@@ -778,16 +1102,21 @@ def apply_translation(
     # 預先切割行（整個替換過程只切割一次）
     source_lines = source.split('\n')
 
+    # 對翻譯文套用術語表（單輪掃描；略過「key 含片假名且緊鄰片假名」的硬切
+    # 碎片命中，如 AI 譯文保留的 `レオリオ` 中的 `リオ`，見 _apply_glossary_to_segment）
+    final_map = {_id: _apply_glossary_to_segment(trans_map[_id], sorted_glossary)
+                 for _id in valid_ids}
+
+    # 像素重排：整行一次處理（段落依序定位、錨點回原位、必要時整段台詞左移）
+    laid_out: set[int] = set()
+    if pad_right_aa and measurer is not None and not append_mode:
+        laid_out = _layout_translated_lines(
+            source_lines, orig_map, final_map, measurer, symbol_regex)
+
     # 逐條替換，嚴格限定在 ID 指定的行號
     for _id in valid_ids:
-        trans_text = trans_map[_id]
         original = orig_map[_id]
-        final_translated = trans_text
-
-        # 對翻譯文套用術語表（單輪掃描；略過「key 含片假名且緊鄰片假名」的硬切
-        # 碎片命中，如 AI 譯文保留的 `レオリオ` 中的 `リオ`，見 _apply_glossary_to_segment）
-        final_translated = _apply_glossary_to_segment(
-            final_translated, sorted_glossary)
+        final_translated = final_map[_id]
 
         if append_mode:
             # 附加模式：以「原文 + 半形空白 + 翻譯文」取代原文位置；不補/不消空白
@@ -816,6 +1145,8 @@ def apply_translation(
         except (ValueError, IndexError):
             line_idx = -1
 
+        if line_idx in laid_out:
+            continue
         if 0 <= line_idx < len(source_lines):
             source_lines[line_idx] = _replace_with_padding(
                 source_lines[line_idx], original, final_translated, padded,

@@ -169,16 +169,17 @@ class SettingsDialog(QWidget):
         root.addWidget(self.experimental_extraction_cb)
 
         self.pad_right_aa_cb = QCheckBox(
-            "🧪 替換翻譯時：偵測文字右側 AA 圖並補全形空白")
+            "🧪 替換翻譯時：讓文字右側的 AA 圖維持原位置")
         self.pad_right_aa_cb.setFont(_ui_font(12))
         self.pad_right_aa_cb.setChecked(pad_right_aa)
         self.pad_right_aa_cb.setToolTip(
-            "實驗性功能：替換翻譯時，若某行被替換原文的「右側」殘留內容像 AA 圖\n"
-            "（半形片假名／框線／AA 常用符號比例偏高 — 沿用實驗提取演算法的 AA 噪聲判定），\n"
-            "則盡量讓右側的 AA 圖維持原位置、減少替換後需手動重新排版的情況：\n"
-            "  • 譯文比原文短 → 於譯文後補等量全形空白。\n"
-            "  • 譯文比原文長 → 吃掉右側多餘空白（全/半形），空白不夠就能吃幾個算幾個。\n"
-            "（對話框替換也走此路徑。）\n"
+            "替換翻譯時，台詞右側隔著空白的 AA 圖、喊叫框的邊等內容，\n"
+            "依存檔字型（MS PGothic 16px）的實際寬度重排空白，讓它們留在原本的位置：\n"
+            "  • 譯文比原文短 → 補空白。\n"
+            "  • 譯文比原文長 → 先吃右側空白（至少留一個全形空白的間隔）；\n"
+            "    不夠時把台詞往左移，同一段對話的各行一起移、左緣保持對齊；\n"
+            "    左邊也沒空間（如框內台詞）時，右側內容只好往右偏。\n"
+            "右側整段是假名擬聲詞（如「（ﾆﾔﾘ）」）或純橫線時不調整。\n"
             "關閉時（預設）僅當右側出現對話框邊框字元（| │ ｜ ┃）才補空白、且不吃空白。")
         root.addWidget(self.pad_right_aa_cb)
 

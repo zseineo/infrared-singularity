@@ -68,11 +68,11 @@ from aa_tool.translation_engine import (
     encode_glossary_term,
 )
 from aa_tool.url_fetcher import fetch_url as _fetch_url, parse_page_html as _parse_page_html
-from aa_edit_qt import EditWindow, load_bundled_fonts
+from aa_edit_qt import EditWindow, load_bundled_fonts, saved_html_measurer
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.65"
+APP_VERSION = "3.66"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -1707,7 +1707,8 @@ class MainWindow(QMainWindow):
             translation_only=self._glossary_translation_only,
             pad_right_aa=self._pad_right_aa,
             symbol_regex_str=self.current_symbol_regex,
-            glossary_avoid_aa=self._glossary_avoid_aa)
+            glossary_avoid_aa=self._glossary_avoid_aa,
+            measurer=saved_html_measurer())
         title = self._translate_panel.get_doc_title().strip() or "未命名"
         num = self._translate_panel.get_doc_num().strip()
         safe_title = _re_mod.sub(r'[\\/:*?"<>|]', '_', title)
@@ -2301,6 +2302,7 @@ class MainWindow(QMainWindow):
                     on_event=_on_event,
                     debug_log=self._auto_translate_debug_log,
                     app_version=APP_VERSION,
+                    measurer=saved_html_measurer(),  # 在本執行緒建立
                     print_summary=False)  # GUI 端自己印更完整的總結
             except Exception as e:  # noqa: BLE001 — 背景執行緒須吞例外回報 UI
                 from aa_tool.gemini_web import brief_error

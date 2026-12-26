@@ -27,7 +27,7 @@
 | 4.12 | 全域設定面板各項設定 | `aa_settings_dialog_qt.py` | [4.12-settings-dialog](docs/spec/4.12-settings-dialog.md) |
 | 4.13 | 自動翻譯：主流程、審查／未翻譯／格式偵測、錯誤處置、補翻、循環、檔名與資料夾 | `aa_auto_translate.py` | [4.13-auto-translate-flow](docs/spec/4.13-auto-translate-flow.md) |
 | 4.13 | 自動翻譯：瀏覽器後端（登入、送出、擬人操作、模型切換、額度等待、Debug Log） | `gemini_web` | [4.13-auto-translate-browser](docs/spec/4.13-auto-translate-browser.md) |
-| 4.13 | 自動翻譯：面板欄位、手動網址清單 | `aa_auto_translate_qt.py` | [4.13-auto-translate-gui](docs/spec/4.13-auto-translate-gui.md) |
+| 4.13 | 自動翻譯：面板欄位、手動網址清單、作者頁模式 | `aa_auto_translate_qt.py`、`aa_author_works_qt.py`、`r401_index` | [4.13-auto-translate-gui](docs/spec/4.13-auto-translate-gui.md) |
 | 4.13 | 自動翻譯：後端切換、API 後端、瀏覽器＋API、金鑰、Prompt、API 重試 | `gemini_api`、`openai_api`、`hybrid_session`、`secure_store` | [4.13-auto-translate-api](docs/spec/4.13-auto-translate-api.md) |
 | 4.14 | 解析度／高 DPI 適配 | `qt_helpers`、`check_ui_layout.py` | [4.14-ui-scaling](docs/spec/4.14-ui-scaling.md) |
 | 4.15 | 閱讀順序編號 | `reading_order` | [4.15-reading-order](docs/spec/4.15-reading-order.md) |

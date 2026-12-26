@@ -552,6 +552,8 @@ function renderTable(t,it,view){
         inp.onchange=()=>post('ui_set',{id:it.id,value:inp.value,row:r,col:ci},true);td.appendChild(inp);}
       else if(c.kind==='combo'){const s=document.createElement('select');c.options.forEach((o,i)=>{const op=document.createElement('option');op.value=i;op.textContent=o;s.appendChild(op);});
         s.value=String(c.index);s.onchange=()=>post('ui_set',{id:c.id,value:parseInt(s.value,10)},true);td.appendChild(s);}
+      else if(c.kind==='check'){const lb=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!c.checked;cb.disabled=!c.enabled;
+        cb.onchange=()=>post('ui_set',{id:c.id,value:cb.checked},true);lb.appendChild(cb);lb.appendChild(document.createTextNode(' '+c.text));td.appendChild(lb);}
       else td.textContent=c.text||c.value||'';
       tr.appendChild(td);});
     t.appendChild(tr);});
@@ -607,6 +609,7 @@ function renderRead(r){
   const s=$('rdStatus');
   if(r.loading){s.textContent='讀取中…';s.className='dim';}
   else if(r.error){s.textContent=r.error;s.className='err';}
+  else if(r.note){s.textContent=r.note;s.className='dim';}
   else{s.textContent='內文 '+r.lines+' 行，上下話 '+(r.chapters||[]).length+' 筆（點一下讀取該話）';s.className='dim';}
   const box=$('rdList');box.innerHTML='';let curEl=null;
   for(const c of (r.chapters||[])){const a=document.createElement('a');a.href='#';a.textContent=(c.current?'▶ ':'')+c.title;

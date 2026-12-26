@@ -44,6 +44,7 @@ from aa_tool.constants import (
 from aa_tool.html_io import read_html_pre_content, write_html_file, read_html_bg_color
 from aa_tool import app_paths
 from aa_tool import original_cache
+from aa_tool.r401_index import is_author_url
 from aa_tool import url_fetcher as _url_fetcher
 from aa_tool.qt_helpers import WrapRow, show_toast
 from aa_tool.settings_manager import (
@@ -72,7 +73,7 @@ from aa_edit_qt import EditWindow, load_bundled_fonts, saved_html_measurer
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.66"
+APP_VERSION = "3.67"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -819,6 +820,8 @@ class MainWindow(QMainWindow):
         self._auto_translate_out_dir: str = ""
         # 手動網址清單（原始文字，一行一個）；非空時自動翻譯照清單跑
         self._auto_translate_url_list: str = ""
+        self._auto_translate_author_picks: dict = {}   # 作者頁模式記住的作品選擇
+        self._auto_author_url: str = ""   # 本批是作者頁模式時的作者頁網址（否則空字串）
         self._auto_translate_count: int = 5
         self._auto_translate_until_last: bool = False
         self._auto_translate_skip_existing: bool = False
@@ -2184,7 +2187,8 @@ class MainWindow(QMainWindow):
             params.get("skip_existing", False),
             params.get("url_list") or [],
             params.get("series_folder", ""),
-            params.get("title_filter", ""))
+            params.get("title_filter", ""),
+            params.get("works"), params.get("author_name", ""))
 
     def _start_auto_translate(self, start_url: str, count: int,
                                out_dir: str, gem_url: str,
@@ -2195,9 +2199,16 @@ class MainWindow(QMainWindow):
                                skip_existing: bool = False,
                                url_list: list[str] | None = None,
                                series_folder: str = "",
-                               title_filter: str = "") -> None:
-        """在背景執行緒跑自動翻譯，進度同步至橫幅、狀態列與面板 Log。"""
+                               title_filter: str = "",
+                               works: list[dict] | None = None,
+                               author_name: str = "") -> None:
+        """在背景執行緒跑自動翻譯，進度同步至橫幅、狀態列與面板 Log。
+
+        works 非空＝作者頁模式：start_url 是作者頁，逐部翻譯選好的作品
+        （run_author_works）；作品名稱、清單、資料夾、標題過濾都不使用。
+        """
         self._auto_translate_running = True
+        self._auto_author_url = start_url if works else ""
         self._auto_run_id += 1
         run_id = self._auto_run_id
         self._auto_stop_event = threading.Event()
@@ -2218,14 +2229,21 @@ class MainWindow(QMainWindow):
         if self._auto_window is not None:
             self._auto_window.set_running(True)
             self._auto_window.reset_status()
-            self._auto_window.append_log(
-                f"=== 啟動自動翻譯：count={count} until_last={until_last} "
-                f"skip_existing={skip_existing} "
-                f"{('title_filter=「' + title_filter + '」 ') if title_filter else ''}"
-                f"group_by_series={self._auto_translate_group_by_series}"
-                f"{('（' + series_folder + '）') if series_folder else ''} "
-                f"url_list={len(url_list or [])} "
-                f"max_per_session={max_per_session} ===")
+            if works:
+                self._auto_window.append_log(
+                    f"=== 啟動自動翻譯（作者頁：{author_name or start_url}，"
+                    f"{len(works)} 部作品）：每部 count={count} "
+                    f"until_last={until_last} skip_existing={skip_existing} "
+                    f"max_per_session={max_per_session} ===")
+            else:
+                self._auto_window.append_log(
+                    f"=== 啟動自動翻譯：count={count} until_last={until_last} "
+                    f"skip_existing={skip_existing} "
+                    f"{('title_filter=「' + title_filter + '」 ') if title_filter else ''}"
+                    f"group_by_series={self._auto_translate_group_by_series}"
+                    f"{('（' + series_folder + '）') if series_folder else ''} "
+                    f"url_list={len(url_list or [])} "
+                    f"max_per_session={max_per_session} ===")
         self.show_status("⏳ 自動翻譯啟動中…", "#17a2b8")
 
         def _emit(fn) -> None:
@@ -2265,10 +2283,9 @@ class MainWindow(QMainWindow):
         discard_event = self._auto_discard_event
 
         def _bg() -> None:
-            from aa_auto_translate import run_auto_translate
+            from aa_auto_translate import run_author_works, run_auto_translate
             try:
-                result = run_auto_translate(
-                    start_url, count, out_dir,
+                common = dict(
                     base_dir=self._settings_base_dir,
                     backend=self._translate_backend,
                     append_mode=self._auto_translate_append_mode,
@@ -2286,16 +2303,11 @@ class MainWindow(QMainWindow):
                     profile_dir=self._gemini_profile_dir or None,
                     max_per_session=max_per_session,
                     required_model=required_model,
-                    doc_title=doc_title,
                     fetch_auto_fill_title=self._fetch_auto_fill_title,
                     until_last=until_last,
                     skip_existing=skip_existing,
                     skip_cache=self._skip_url_cache,
-                    title_filter=title_filter,
-                    group_by_series=self._auto_translate_group_by_series,
-                    series_folder=series_folder,
                     auto_number=self._auto_translate_auto_number,
-                    url_list=url_list,
                     stop_event=stop_event,
                     discard_event=discard_event,
                     progress=_progress,
@@ -2304,6 +2316,19 @@ class MainWindow(QMainWindow):
                     app_version=APP_VERSION,
                     measurer=saved_html_measurer(),  # 在本執行緒建立
                     print_summary=False)  # GUI 端自己印更完整的總結
+                if works:
+                    result = run_author_works(
+                        works, count, out_dir, author_url=start_url,
+                        author_name=author_name, **common)
+                else:
+                    result = run_auto_translate(
+                        start_url, count, out_dir,
+                        doc_title=doc_title,
+                        title_filter=title_filter,
+                        group_by_series=self._auto_translate_group_by_series,
+                        series_folder=series_folder,
+                        url_list=url_list,
+                        **common)
             except Exception as e:  # noqa: BLE001 — 背景執行緒須吞例外回報 UI
                 from aa_tool.gemini_web import brief_error
                 _emit(lambda err=e: self._auto_translate_done(None, brief_error(err)))
@@ -2369,7 +2394,13 @@ class MainWindow(QMainWindow):
         self._reset_auto_translate_state()
         if self._auto_window is not None:
             self._auto_window.append_log("⏏ 已強制停止：正在翻譯的這一話已捨棄（不存檔）。")
-            if cur_url:
+            if self._auto_author_url:
+                # 作者頁模式：起始網址維持作者頁（換成某一話就接不回其他作品）
+                self._auto_window.skip_existing_cb.setChecked(True)
+                self._auto_window.append_log(
+                    "↩ 「起始網址」維持作者頁，並已勾選「已存在同名檔則跳過」："
+                    "再按開始就會沿用這次選的作品接著翻。")
+            elif cur_url:
                 # 接續點＝被捨棄的這一話；其他已翻好的話勾選跳過，不會重翻
                 self._auto_window.set_start_url(cur_url)
                 self._auto_window.skip_existing_cb.setChecked(True)
@@ -2412,13 +2443,14 @@ class MainWindow(QMainWindow):
         from aa_auto_translate import format_url_with_title as _url_name
         titles = getattr(result, "titles", {})
         lines = [f"成功翻譯 {len(result.done)} 話。"]
-        for p in result.done:
-            lines.append(f"  ✅ {p}")
+        works = getattr(result, "works", [])   # 作者頁模式：逐部列結果，不逐檔列
+        lines += self._author_works_summary(works) if works else [
+            f"  ✅ {p}" for p in result.done]
         if result.failed:
             lines.append(f"失敗／跳過 {len(result.failed)} 話：")
             lines += [f"  ❌ {_url_name(u, titles)} — {why}"
                       for u, why in result.failed]
-        skipped = getattr(result, "skipped", [])
+        skipped = [] if works else getattr(result, "skipped", [])
         if skipped:
             lines.append(f"跳過（已存在同名檔）{len(skipped)} 話：")
             lines += [f"  ⏭️ {_url_name(u, titles)} — {fn}" for u, fn in skipped]
@@ -2439,7 +2471,7 @@ class MainWindow(QMainWindow):
             lines.append("🏁 已翻到最後一話。")
         resume_url = getattr(result, "resume_url", "")
         # 起始網址改帶「本批第一個沒翻到的話」（比未完成／下一話更早）
-        resume_earlier = bool(resume_url) and resume_url not in (
+        resume_earlier = not works and bool(resume_url) and resume_url not in (
             result.pending_url, getattr(result, "next_url", ""))
         if getattr(result, "next_url", ""):
             lines.append("")
@@ -2468,6 +2500,12 @@ class MainWindow(QMainWindow):
             if result.pending_url:
                 lines.append("要接續，用下列網址當起始網址：")
                 lines.append(_url_name(result.pending_url, titles))
+        if works and result.pending_url:
+            if self._auto_window is not None:
+                self._auto_window.skip_existing_cb.setChecked(True)
+            lines.append("")
+            lines.append("↩ 還有作品沒翻完：「起始網址」維持作者頁，並已勾選"
+                         "「已存在同名檔則跳過」，再按開始會沿用這次選的作品接著翻。")
         if resume_earlier:
             # 從較前面的話重跑時，中間已翻好的話要跳過，否則會重翻並多存一份（-2）
             if self._auto_window is not None:
@@ -2500,6 +2538,23 @@ class MainWindow(QMainWindow):
             self._auto_window.append_log("──────── 總結 ────────")
             self._auto_window.append_log(summary)
         self._show_auto_summary(summary)
+
+    @staticmethod
+    def _author_works_summary(works: list) -> list[str]:
+        """作者頁模式的總結：一部作品一行。"""
+        lines = [f"作品 {len(works)} 部："]
+        for w in works:
+            parts = [f"新翻 {w.done} 話"]
+            if w.skipped:
+                parts.append(f"已存在 {w.skipped} 話")
+            if w.failed:
+                parts.append(f"失敗／跳過 {w.failed} 話")
+            if w.more:
+                parts.append("後面還有話")
+            if w.note:
+                parts = ([] if not (w.done or w.skipped) else parts) + [w.note]
+            lines.append(f"  {'▶' if w.unfinished else '✅'} {w.title}：" + "、".join(parts))
+        return lines
 
     def _show_auto_summary(self, summary: str) -> None:
         """自動翻譯總結視窗：內容可捲動，話數多時「確定」鈕也不會被擠出螢幕。
@@ -3049,6 +3104,7 @@ class MainWindow(QMainWindow):
             gemini_selectors=self._gemini_selectors,
             auto_translate_out_dir=self._auto_translate_out_dir,
             auto_translate_url_list=self._auto_translate_url_list,
+            auto_translate_author_picks=self._auto_translate_author_picks,
             auto_translate_count=self._auto_translate_count,
             auto_translate_until_last=self._auto_translate_until_last,
             auto_translate_skip_existing=self._auto_translate_skip_existing,
@@ -3202,6 +3258,8 @@ class MainWindow(QMainWindow):
         self._auto_translate_out_dir = str(cache.auto_translate_out_dir or "")
         self._auto_translate_url_list = str(
             getattr(cache, "auto_translate_url_list", "") or "")
+        self._auto_translate_author_picks = dict(
+            getattr(cache, "auto_translate_author_picks", {}) or {})
         try:
             self._auto_translate_count = max(1, int(
                 cache.auto_translate_count or 5))
@@ -4406,6 +4464,17 @@ class MainWindow(QMainWindow):
         if self._remote_read.get("loading"):
             return False, "還在讀取上一個網址，請稍候"
         seq = int(self._remote_read.get("seq", 0)) + 1
+        if is_author_url(url):
+            # 作者頁不是一話，沒有內文可讀：填進起始網址，按開始後再選作品
+            if self._auto_translate_running:
+                return False, "翻譯執行中，請等結束後再填作者頁"
+            self._remote_read = {
+                "seq": seq, "url": url, "loading": False, "title": "作者頁",
+                "note": "已填入起始網址，按「開始自動翻譯」後選擇作品"}
+            if self._auto_window is None:
+                self.show_auto_translate_panel()
+            self._auto_window.set_start_url(url)
+            return True, "已填入作者頁網址"
         self._remote_read = {"seq": seq, "url": url, "loading": True}
         if not self._auto_translate_running:
             if self._auto_window is None:
@@ -4484,6 +4553,11 @@ class MainWindow(QMainWindow):
             if "until_last" in payload:
                 p.until_last.setChecked(bool(payload.get("until_last")))
             self._last_status_msg = ""
+            if p.is_author_mode():
+                # 會先跳作品清單（模態）→ 延到下一輪事件迴圈，這次呼叫才不會卡住；
+                # 清單由 describe_modal 鏡像到手機
+                QTimer.singleShot(0, p._on_start)
+                return True, "請在作品清單選好後按「開始翻譯」"
             p._on_start()
             if self._auto_translate_running:
                 return True, "已開始自動翻譯"

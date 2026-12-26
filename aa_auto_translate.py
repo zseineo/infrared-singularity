@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from aa_tool import app_paths, constants, html_io, original_cache
+from aa_tool import app_paths, constants, html_io, original_cache, r401_index
 from aa_tool import debug_log as debug_log_mod
 from aa_tool import reading_order
 from aa_tool import settings_manager
@@ -273,6 +273,24 @@ class AutoResult:
     resume_url: str = ""
     debug_log_path: str = ""                        # 勾「Debug Log」時這次的記錄檔
     renamed: dict = field(default_factory=dict)     # 自動產生編號：{舊路徑: 新路徑}
+    fetch_failed: bool = False                      # 是否因某一話抓取／解析失敗而中斷
+    # 作者頁模式（run_author_works）：各作品的結果 [AuthorWorkResult, ...]；一般模式為空
+    works: list = field(default_factory=list)
+
+
+@dataclass
+class AuthorWorkResult:
+    """作者頁模式中一部作品的結果。"""
+    title: str
+    done: int = 0
+    skipped: int = 0        # 已存在同名檔
+    failed: int = 0
+    more: bool = False      # 跑滿「連續話數」，後面還有話
+    note: str = ""          # 這部作品沒跑完的原因；跑完為空字串
+
+    @property
+    def unfinished(self) -> bool:
+        return bool(self.more or self.note or self.failed)
 
 
 # ── URL 快取（沿用 aa_main_qt 的 %TEMP%/aa_url_cache/<md5>.html 格式）──
@@ -1051,6 +1069,8 @@ def run_auto_translate(
     debug_log: bool | None = None,
     app_version: str = "",
     measurer=None,
+    count_existing: bool = True,
+    shared: dict | None = None,
 ) -> AutoResult:
     """從 ``start_url`` 起連續自動翻譯。
 
@@ -1128,6 +1148,11 @@ def run_auto_translate(
     app_version：寫進 Debug Log 表頭的程式版號（GUI 帶入）。
     measurer：存檔字型的字寬量測器（`aa_tool.font_measure.FontMeasurer`），給
         「右側 AA 對齊」以像素寬重排空白；None（CLI）時退回以全形=2、半形=1 估算。
+    count_existing：已存在同名檔而跳過的話是否佔 count 的話數。作者頁模式傳 False：
+        每次都從第一話看起，佔話數的話「每部 10 話」第二次執行就全部跳過、不會前進。
+    shared：作者頁模式（``run_author_works``）逐部呼叫時共用的翻譯連線與 Debug Log
+        ``{"session": …, "dlog": …}``。第一次呼叫時由本函式建立並放進去，之後沿用；
+        **由呼叫端關閉**。換作品後第一次送出前會開新對話。
     """
     log = progress or (lambda m: print(m))
     # CLI 直接執行時也要接收程式根目錄的舊設定（GUI 端啟動時已做過，重複呼叫無副作用）
@@ -1185,12 +1210,14 @@ def run_auto_translate(
         log("🌐 不讀暫存：每一話都重新上網抓取（不吃本機網頁暫存）")
     if debug_log is None:
         debug_log = getattr(cache, "auto_translate_debug_log", False)
-    dlog = None
-    if debug_log:
+    dlog = shared.get("dlog") if shared else None
+    if debug_log and dlog is None:
         try:
             dlog = debug_log_mod.start(base_dir)
         except OSError as e:
             log(f"⚠️ 無法建立 Debug Log（{e}），本次不記錄。")
+    if shared is not None:
+        shared["dlog"] = dlog
     if dlog is not None:
         result_debug_path = dlog.path
         _plain_log = log
@@ -1253,7 +1280,12 @@ def run_auto_translate(
         total = _UNTIL_LAST_CAP if until_last else max(1, count)
     total_label = str(total) if urls else (
         "最後一話" if until_last else str(total))
-    if urls:
+    if urls and not count_existing:
+        total_label = str(len(urls))   # 話序號含跳過的話，會超過 total
+    if urls and shared is not None:
+        log(f"📋 共 {len(urls)} 話，" + ("翻到最後一話。" if total == len(urls)
+                                       else f"這次最多翻 {total} 話。"))
+    elif urls:
         log(f"📋 使用手動網址清單（共 {len(urls)} 個網址，本批跑 {total} 話）；"
             f"「起始網址」欄位本次忽略，下一話不看關聯記事。")
 
@@ -1267,7 +1299,8 @@ def run_auto_translate(
     # ── 依後端建立翻譯 session（皆提供 open / translate / close） ──
     # hybrid（v3.34，「瀏覽器＋API」）：兩個都建立，外面包 HybridSession——瀏覽器優先，
     # 瀏覽器額度用完改用 API，到了恢復時間切回瀏覽器（見 aa_tool/hybrid_session.py）。
-    if backend in ("api", "hybrid"):
+    reused = shared.get("session") if shared else None   # 作者頁模式：前一部作品的連線
+    if reused is None and backend in ("api", "hybrid"):
         from aa_tool import gemini_api, openai_api, secure_store
         provider = (getattr(cache, "api_provider", "gemini") or "gemini").lower()
         keys = secure_store.load_keys(base_dir, provider)
@@ -1313,7 +1346,7 @@ def run_auto_translate(
         if api_switch:
             open_log = open_log[:-2] + f"，思考{'開' if api_switch == 'on' else '關'}）…"
         api_session, api_open_log = session, open_log
-    if backend != "api":
+    if reused is None and backend != "api":
         gem_url = gem_url or cache.gemini_gem_url
         if not gem_url:
             raise ValueError("未設定 Gem 網址（gemini_gem_url）")
@@ -1343,6 +1376,11 @@ def run_auto_translate(
             session = HybridSession(session, api_session, log=log, stop_event=stop_event)
             open_log = ("開啟瀏覽器並登入 Gemini（瀏覽器額度用完時改用 "
                         + api_open_log.removeprefix("使用 ").rstrip("…") + "）…")
+    if reused is not None:
+        session = reused
+    elif shared is not None:
+        shared["session"] = session
+    new_chat_pending = reused is not None   # 換了作品：第一次送出前開新對話
 
     # 待補翻列表（v2.30）：伺服器忙碌／逾時連續重試達上限（後端丟
     # GeminiBusyRetriesExhausted）的話先暫時跳過、放進這裡，等下一次翻譯成功
@@ -1365,7 +1403,7 @@ def run_auto_translate(
             # 同一個算法）：kind="rate"、說明＝"成功/本批話數/目標%"
             if loop_ratio and kind in ("done", "skipped", "deferred"):
                 ok = len(result.done) + len(result.skipped)
-                on_event("rate", "", "", f"{ok}/{i}/{loop_ratio}")
+                on_event("rate", "", "", f"{ok}/{i + uncounted}/{loop_ratio}")
         except Exception:  # noqa: BLE001 — 顯示用回呼失敗不該中斷整批
             pass
 
@@ -1429,6 +1467,7 @@ def run_auto_translate(
         log("  ▶ 已按繼續，接著翻譯下一話。")
         return True
 
+    uncounted = 0                  # 已存在同名檔、且不佔話數（count_existing=False）的話
     order: dict[str, int] = {}     # {網址: 本批第幾個讀到的}（算 resume_url 用）
     no_text: set[str] = set()      # 提取為空（純 AA）的話：沒東西可翻，不算缺漏
 
@@ -1440,6 +1479,10 @@ def run_auto_translate(
     def _translate_or_defer(ch_url: str, text: str) -> str:
         """翻譯；被換成拒絕語且進階設定為「稍後重試」時，開新對話後改丟「伺服器忙碌」
         讓這一話排進待補翻列表（同一話最多 _CENSOR_MAX_DEFERS 次，之後照跳過處理）。"""
+        nonlocal new_chat_pending
+        if new_chat_pending:
+            session.start_new_session()
+            new_chat_pending = False
         try:
             return _translate(session, text, log, stop_event, stuck_retry=stuck_retry)
         except CensoredResponse as e:
@@ -1486,9 +1529,10 @@ def run_auto_translate(
                     time.sleep(wait)
 
     try:
-        log(open_log)
         try:
-            session.open()
+            if reused is None:
+                log(open_log)
+                session.open()
         except GeminiModelMismatch as e:
             result.model_mismatch = True
             log(f"🛑 啟動時模型不符且等待逾時（{e}），未開始翻譯。")
@@ -1522,7 +1566,7 @@ def run_auto_translate(
                 drain_logged = True
                 log(f"🔁 新的話已跑完，繼續補翻待補翻列表剩下的 {len(deferred)} 話，"
                     "直到全部完成（要中止請按停止）…")
-            if not retrying and no_more_new and _start_loop_round(i):
+            if not retrying and no_more_new and _start_loop_round(i + uncounted):
                 continue
             if not retrying and no_more_new:
                 if filter_stopped:
@@ -1545,9 +1589,9 @@ def run_auto_translate(
                 _event("current", ch_url, page_title, "補翻先前暫時跳過的話")
             else:
                 i += 1
-                ch_url, ch_index = url, i
-                log(f"=== 第 {i}/{total_label} 話：{url} ===")
-                _event("current", url, "", f"第 {i}/{total_label} 話（讀取網頁中）")
+                ch_url, ch_index = url, i + uncounted
+                log(f"=== 第 {ch_index}/{total_label} 話：{url} ===")
+                _event("current", url, "", f"第 {ch_index}/{total_label} 話（讀取網頁中）")
 
                 # 1) 抓取＋解析（失敗則無法得知下一話 → 中斷整批）
                 try:
@@ -1564,8 +1608,14 @@ def run_auto_translate(
                     # 的失敗不默默漏話）。訊息可能含多行診斷：Log 印完整版，失敗清單／
                     # 總結只留第一行。
                     result.failed.append((url, str(e).split(chr(10))[0]))
-                    _event("skipped", url, "", str(e).split(chr(10))[0] + "（已中斷整批）")
+                    result.fetch_failed = True
                     result.pending_url = url  # 這一話未完成 → 供 GUI 回填起始網址接續
+                    if shared is not None:   # 作者頁模式：只中斷這部作品，外層接著跑下一部
+                        _event("skipped", url, "",
+                               str(e).split(chr(10))[0] + "（已中斷這部作品）")
+                        log(f"  ❌ {e} → 中斷這部作品，後面的話這次不翻。")
+                        break
+                    _event("skipped", url, "", str(e).split(chr(10))[0] + "（已中斷整批）")
                     log(f"  ❌ {e} → 中斷整批（此話未完成，可用它當起始網址接續）。")
                     if urls:
                         log("  （網址清單模式：清單中這一話之後的網址都還沒處理；"
@@ -1577,7 +1627,7 @@ def run_auto_translate(
                 # 記下這一話的名稱，供總結顯示（失敗／跳過／接續的網址才分得出是哪一話）
                 if page_title:
                     result.titles[url] = page_title
-                _event("current", url, page_title, f"第 {i}/{total_label} 話")
+                _event("current", url, page_title, f"第 {ch_index}/{total_label} 話")
                 # 清單模式下一話直接取清單的下一筆（list_pos 為已讀網址數，故下一筆
                 # 是 urls[list_pos]；標題過濾跳過的話不計 i，所以不能用 i 當索引）
                 if urls:
@@ -1635,7 +1685,7 @@ def run_auto_translate(
                     name_base = compute_chapter_name_base(
                         doc_title=doc_title,
                         fetch_auto_fill_title=fetch_auto_fill_title,
-                        source=source, page_title=page_title, fallback_index=i)
+                        source=source, page_title=page_title, fallback_index=ch_index)
                     # 已加上閱讀順序編號（012_…）的檔案也算同名
                     existing = reading_order.find_existing(
                         effective_out_dir, f"{name_base}.html")
@@ -1644,6 +1694,9 @@ def run_auto_translate(
                         _event("skipped", url, page_title,
                                f"已存在同名檔：{name_base}.html")
                         log(f"  ⏭️ 已存在同名檔「{name_base}.html」→ 跳過此話，續下一話。")
+                        if not count_existing:
+                            i -= 1
+                            uncounted += 1
                         url = next_url
                         continue
 
@@ -1886,7 +1939,8 @@ def run_auto_translate(
                     + ("。" if retrying else "（此話未完成，可用它當起始網址接續）。"))
                 break
     finally:
-        session.close()
+        if shared is None:
+            session.close()
 
     # 自動產生編號：依投稿日期替作品資料夾重新編號（只動作品子資料夾）
     if auto_number and result.done:
@@ -1927,8 +1981,137 @@ def run_auto_translate(
         dlog.write(f"結束：成功 {len(result.done)}、失敗 {len(result.failed)}、"
                    f"已存在 {len(result.skipped)}｜停止={result.stopped} "
                    f"額度={result.quota_paused} 模型不符={result.model_mismatch}")
-        dlog.close()
+        if shared is None:
+            dlog.close()
     return result
+
+
+# ── 作者頁模式（rss.r401.net，v3.67）──
+
+# 連續幾部作品都一話也抓不到就停止：多半是自己的網路或代理斷了，繼續跑只會把
+# 剩下的作品全部記成失敗。
+_AUTHOR_MAX_DEAD_WORKS = 3
+
+
+def author_work_folder(title: str) -> str:
+    """作者頁模式的作品資料夾名：與一般模式同一套規則，算不出來時用完整標題。"""
+    return _sanitize(text_extraction.extract_series_folder_name(title) or title)
+
+
+def run_author_works(
+    works: list[dict],
+    count: int,
+    out_dir: str,
+    *,
+    author_url: str,
+    author_name: str = "",
+    on_event: Callable[[str, str, str, str], None] | None = None,
+    **kwargs,
+) -> AutoResult:
+    """作者頁模式：逐部呼叫 `run_auto_translate`，結果合併成一份 AutoResult。
+
+    works：``[{"cat_id": 索引站作品編號, "title": 標題, "folder": 資料夾名}, …]``
+        （作品清單視窗選好的）。每部輪到時才去索引站讀各話網址。
+    count／``until_last``：**每部作品各自套用**；已存在同名檔的話不佔話數。
+    其餘參數照 `run_auto_translate`。每部作品固定各存一個資料夾，標題過濾不使用；
+    手動檔名模式的作品名稱＝資料夾名。
+
+    某部作品抓不到網頁 → 記下原因、換下一部；停止／額度用完／模型不符／譯文關鍵字
+    停止／其他錯誤 → 中止整批（換一部也會遇到同樣的狀況）。各作品的結果在 ``works``，
+    沒輪到的也列在裡面。接續點固定是作者頁本身，已翻好的話靠「已存在同名檔則跳過」略過。
+    """
+    log = kwargs.get("progress") or (lambda m: print(m))
+    stop_event = kwargs.get("stop_event")
+    merged = AutoResult()
+    merged.titles[author_url] = f"{author_name or '作者'}的作品清單"
+    merged.works = [AuthorWorkResult(w["title"], note="還沒輪到") for w in works]
+    shared: dict = {}
+    base_ok = base_n = 0        # 前面各作品的成功話數／話數（完成率跨作品累計）
+    dead = 0                    # 連續幾部作品一話也抓不到
+
+    def _on_event(kind: str, url: str, title: str, detail: str) -> None:
+        if kind == "rate":
+            ok, n, target = detail.split("/")
+            detail = f"{int(ok) + base_ok}/{int(n) + base_n}/{target}"
+        on_event(kind, url, title, detail)
+
+    try:
+        for idx, (w, row) in enumerate(zip(works, merged.works), 1):
+            if stop_event is not None and stop_event.is_set():
+                merged.stopped = True
+                break
+            log(f"━━━━ 作品 {idx}/{len(works)}：{w['title']} ━━━━")
+            try:
+                chapters = r401_index.fetch_chapters(
+                    w["cat_id"], url_fetcher.fetch_url)
+            except Exception as e:  # noqa: BLE001 — 索引站一時連不上，不影響其他作品
+                row.note = f"讀不到各話網址：{brief_error(e)}"
+                merged.failed.append((r401_index.category_url(w["cat_id"]), row.note))
+                merged.titles[merged.failed[-1][0]] = w["title"]
+                log(f"  ❌ {row.note} → 換下一部。")
+                dead += 1
+            else:
+                if not chapters:
+                    row.note = "索引站上沒有任何一話"
+                    log(f"  ⏭️ {row.note} → 換下一部。")
+                    continue
+                try:
+                    r = run_auto_translate(
+                        chapters[0][1], count, out_dir,
+                        url_list=[u for _t, u in chapters],
+                        doc_title=w["folder"], series_folder=w["folder"],
+                        group_by_series=True, title_filter="",
+                        count_existing=False, shared=shared,
+                        on_event=_on_event if on_event is not None else None,
+                        **kwargs)
+                except Exception as e:  # noqa: BLE001
+                    if not merged.done:
+                        raise       # 一話都還沒翻：設定／登入問題，照一般模式直接回報
+                    row.note = f"發生錯誤：{brief_error(e)}"
+                    merged.failed.append((chapters[0][1], row.note))
+                    log(f"  ❌ {row.note} → 中止整批。")
+                    break
+                for t, u in chapters:   # 索引站上的話標題，補頁面標題沒讀到的
+                    merged.titles.setdefault(u, f"{w['title']} {t}")
+                merged.titles.update(r.titles)
+                merged.done += r.done
+                merged.failed += r.failed
+                merged.skipped += r.skipped
+                merged.renamed.update(r.renamed)
+                merged.debug_log_path = r.debug_log_path
+                row.done, row.skipped = len(r.done), len(r.skipped)
+                row.failed = len(r.failed)
+                row.more, row.note = bool(r.next_url), ""
+                base_ok += row.done + row.skipped
+                base_n += row.done + row.skipped + row.failed
+                if r.fetch_failed:
+                    row.note = f"抓不到網頁：{r.failed[-1][1]}"
+                    dead = 0 if (r.done or r.skipped) else dead + 1
+                elif (r.stopped or r.quota_paused or r.model_mismatch
+                        or r.keyword_stop or r.pending_url):
+                    merged.stopped = r.stopped
+                    merged.quota_paused = r.quota_paused
+                    merged.model_mismatch = r.model_mismatch
+                    merged.keyword_stop = r.keyword_stop
+                    row.note = ("手動停止" if r.stopped else
+                                "額度用完" if r.quota_paused else
+                                "模型不符" if r.model_mismatch else
+                                r.keyword_stop or r.failed[-1][1])
+                    break
+                else:
+                    dead = 0
+            if dead >= _AUTHOR_MAX_DEAD_WORKS:
+                log(f"🛑 連續 {dead} 部作品都抓不到網頁，停止（請檢查網路或代理設定）。")
+                break
+    finally:
+        if shared.get("session") is not None:
+            shared["session"].close()
+        if shared.get("dlog") is not None:
+            shared["dlog"].close()
+    merged.resume_url = author_url
+    if any(x.unfinished for x in merged.works):
+        merged.pending_url = author_url
+    return merged
 
 
 def _print_summary(result: AutoResult, log: Callable[[str], None]) -> None:
@@ -2019,6 +2202,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headless", action="store_true",
                         help="無頭模式（首次登入請勿用，需看得到視窗手動登入）")
     args = parser.parse_args(argv)
+    if r401_index.is_author_url(args.url):
+        parser.error("作者頁網址只支援在圖形介面的自動翻譯面板使用（要先選作品）")
 
     try:
         result = run_auto_translate(

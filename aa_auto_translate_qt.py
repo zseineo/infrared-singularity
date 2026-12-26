@@ -33,7 +33,7 @@ from aa_tool.gemini_api import API_MODELS
 from aa_tool.openai_api import (
     API_PROVIDERS, parse_extra_body, provider_has_thinking_switch,
     provider_thinking_levels)
-from aa_tool import app_paths, secure_store
+from aa_tool import app_paths, r401_index, secure_store
 
 # 翻譯後端選項：(顯示文字, 內部值)
 _BACKEND_OPTIONS: list[tuple[str, str]] = [
@@ -225,7 +225,7 @@ class AutoTranslatePanel(QWidget):
         url_hl = QHBoxLayout(url_row)
         url_hl.setContentsMargins(0, 0, 0, 0)
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("起始話的網址")
+        self.url_edit.setPlaceholderText("起始話的網址（也可貼 rss.r401.net 的作者頁）")
         url_hl.addWidget(self.url_edit, 1)
         # 手動網址清單：關聯記事尚未支援的站台，可自行貼上整批網址（一行一個）。
         # 清單非空時整批完全照清單跑，本欄位（起始網址）本次忽略。
@@ -238,6 +238,15 @@ class AutoTranslatePanel(QWidget):
         self.btn_url_list.clicked.connect(self._open_url_list_dialog)
         url_hl.addWidget(self.btn_url_list)
         form.addRow("起始網址：", url_row)
+        # 作者頁模式提示（起始網址是 rss.r401.net 作者頁時才顯示）
+        self.author_hint = QLabel(
+            "ℹ 作者頁：按開始後選擇作品，同名作品只留一個版本；"
+            "作品名稱與標題過濾不使用，每部作品各存一個資料夾")
+        self.author_hint.setWordWrap(True)
+        self.author_hint.setStyleSheet("color:#6ea8fe;")
+        self.author_hint.hide()
+        form.addRow("", self.author_hint)
+        self.url_edit.textChanged.connect(lambda _t: self._update_author_hint())
 
         count_row = QWidget()
         count_hl = QHBoxLayout(count_row)
@@ -1268,7 +1277,12 @@ class AutoTranslatePanel(QWidget):
 
     def _load_from_main_inner(self) -> None:
         m = self._main
-        self.url_edit.setText(getattr(m, "current_url", "") or "")
+        # 填著作者頁時，除非主視窗又讀了別的網址，否則切換面板回來仍保留
+        cur = getattr(m, "current_url", "") or ""
+        if not (r401_index.is_author_url(self.url_edit.text())
+                and cur == getattr(self, "_loaded_url", None)):
+            self.url_edit.setText(cur)
+        self._loaded_url = cur
         self.count_spin.setValue(int(getattr(m, "_auto_translate_count", 5) or 5))
         self.until_last.setChecked(bool(
             getattr(m, "_auto_translate_until_last", False)))
@@ -1451,7 +1465,7 @@ class AutoTranslatePanel(QWidget):
         group_by_series = self.group_by_series_cb.isChecked()
         # 只帶「目前起始網址」算出的有效名稱；還在讀取或讀取失敗時是空的
         series_folder = self._series_folder_value
-        if group_by_series and not series_folder:
+        if group_by_series and not series_folder and not self.is_author_mode():
             # 名稱留空不擋開始：協調器會在抓到第一話後自行推算（推不出則存回輸出資料夾）
             self._main.show_status(
                 "ℹ️ 作品資料夾尚未算出，將依第一話標題自動判斷", "#3498db")
@@ -1517,7 +1531,10 @@ class AutoTranslatePanel(QWidget):
     def _apply_series_folder(self) -> None:
         """有效作品資料夾：有標題過濾就用它，否則用推算的名稱。"""
         name = self._filter_series_folder()
-        if name:
+        if self.is_author_mode():
+            self._series_folder_value = ""
+            self.series_folder_edit.setText("（作者頁：每部作品各一個資料夾）")
+        elif name:
             self._series_folder_value = name
             self.series_folder_edit.setText(name)
         else:
@@ -1583,6 +1600,13 @@ class AutoTranslatePanel(QWidget):
         doc_title = self.doc_title_edit.text().strip()
         lines = self._url_list_lines()
         url = lines[0] if lines else self.url_edit.text().strip()
+        if self.is_author_mode():   # 作者頁不是一話，不能拿去抓內文算檔名
+            self._previewed_url = ""
+            self.filename_suffix.setText("（作者頁：不使用，改用各作品的標題）")
+            self.filename_suffix.setToolTip("")
+            self.filename_preview.setText("（作者頁：依各話的頁面標題）")
+            self._apply_series_folder()
+            return
         self._auto_fill_title_filter(url)
         if not auto_fill:
             self._sync_manual_series_folder()  # 從自動模式切回來時要補算
@@ -1685,6 +1709,14 @@ class AutoTranslatePanel(QWidget):
         """目前清單的有效網址（去空行、去頭尾空白）。"""
         return [ln.strip() for ln in self._url_list_text.splitlines() if ln.strip()]
 
+    def is_author_mode(self) -> bool:
+        """起始網址是 rss.r401.net 作者頁（手動網址清單有內容時仍以清單優先）。"""
+        return (not self._url_list_lines()
+                and r401_index.is_author_url(self.url_edit.text()))
+
+    def _update_author_hint(self) -> None:
+        self.author_hint.setVisible(self.is_author_mode())
+
     def _current_start_url(self) -> str:
         lines = self._url_list_lines()
         return lines[0] if lines else self.url_edit.text().strip()
@@ -1692,7 +1724,7 @@ class AutoTranslatePanel(QWidget):
     def _auto_fill_title_filter(self, url: str) -> None:
         """勾「讀取網址時自動帶入」時，起始網址換了就帶一次作品名（執行中不動）。"""
         if (not self.title_auto_cb.isChecked() or self._running or not url
-                or url == self._title_auto_url):
+                or self.is_author_mode() or url == self._title_auto_url):
             return
         self._title_auto_url = url
         self._fill_title_filter_from_series(quiet=True)
@@ -1714,6 +1746,9 @@ class AutoTranslatePanel(QWidget):
         if not url:
             if not quiet:
                 self._main.show_status("⚠️ 請先填入起始網址（或手動網址清單）", "#f39c12")
+            return
+        if self.is_author_mode():
+            self._main.show_status("ℹ️ 作者頁不使用標題過濾，按開始後直接選作品", "#3498db")
             return
         if self._title_auto and self._computed_series[0]:
             # 用推算的名稱（_series_folder_value 可能就是目前的過濾文字本身）
@@ -1766,7 +1801,9 @@ class AutoTranslatePanel(QWidget):
         self.btn_url_list.setText(f"📋 網址清單 ({n})" if n else "📋 網址清單")
         self.url_edit.setEnabled(n == 0)
         self.url_edit.setPlaceholderText(
-            "（已改用網址清單，本欄位本次忽略）" if n else "起始話的網址")
+            "（已改用網址清單，本欄位本次忽略）" if n
+            else "起始話的網址（也可貼 rss.r401.net 的作者頁）")
+        self._update_author_hint()
 
     def _open_url_list_dialog(self) -> None:
         """開啟清單編輯對話框；確定後即時寫回主視窗並存檔。"""
@@ -2021,7 +2058,27 @@ class AutoTranslatePanel(QWidget):
         params = self.collect_params()
         if params is None:
             return
+        if self.is_author_mode() and not self._pick_author_works(params):
+            return
         self._main.start_auto_translate_from_panel(params)
+
+    def _pick_author_works(self, params: dict) -> bool:
+        """作者頁模式：跳出作品清單，把選好的作品放進 params；取消時回 False。"""
+        from aa_author_works_qt import AuthorWorksDialog
+        saved = self._main._auto_translate_author_picks
+        aid = r401_index.author_id(params["start_url"])
+        dlg = AuthorWorksDialog(
+            self, params["start_url"], out_dir=params["out_dir"],
+            count=params["count"], until_last=params["until_last"],
+            skip_existing=params["skip_existing"], picks=saved.get(aid))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        saved[aid] = dlg.picks()   # 接續時沿用；隨 start_auto_translate_from_panel 存檔
+        params["works"] = dlg.selected_works()
+        params["author_name"] = dlg.author_name
+        params["skip_existing"] = dlg.skip_cb.isChecked()
+        self.skip_existing_cb.setChecked(params["skip_existing"])
+        return True
 
     def _on_stop(self) -> None:
         self._main._stop_auto_translate()

@@ -46,6 +46,7 @@ shared_hiddenimports = [
     'aa_wiki_name_dialog_qt',    # 同上
     'aa_proofread_qt',           # 同上（AI 校稿素材匯出）
     'aa_update_dialog_qt',       # 同上（自動更新下載視窗）
+    'aa_author_works_qt',        # 同上（自動翻譯作者頁的作品清單）
 ]
 
 # ════════════════════════════════════════════════

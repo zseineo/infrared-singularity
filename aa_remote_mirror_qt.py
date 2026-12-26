@@ -15,7 +15,7 @@ QLabel／QTableWidget。電腦面板之後新增的欄位會自動出現在手�
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog,
     QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QLabel, QLayout, QLineEdit,
@@ -212,7 +212,10 @@ class Mirror:
                     cells.append(self._control(cw, "") or {"kind": "text", "text": ""})
                 else:
                     it = t.item(r, c)
-                    cells.append({"kind": "cell", "value": it.text() if it else ""})
+                    if it is not None and not it.flags() & Qt.ItemFlag.ItemIsEditable:
+                        cells.append({"kind": "text", "text": it.text()})   # 唯讀儲存格
+                    else:
+                        cells.append({"kind": "cell", "value": it.text() if it else ""})
             rows.append(cells)
         return {**base, "id": self._key(t), "kind": "table", "heads": heads,
                 "rows": rows, "current": t.currentRow()}

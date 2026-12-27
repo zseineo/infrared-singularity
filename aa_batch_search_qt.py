@@ -177,7 +177,8 @@ class BatchSearchWindow(QMainWindow):
         layout = QVBoxLayout(left_panel)
         layout.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(left_panel, 3)
-        outer.addWidget(self._build_glossary_panel(), 1)
+        self._glossary_panel = self._build_glossary_panel()
+        outer.addWidget(self._glossary_panel, 1)
 
         # 資料夾選擇
         folder_row = QHBoxLayout()
@@ -272,6 +273,15 @@ class BatchSearchWindow(QMainWindow):
         search_row.addStretch()
         layout.addLayout(search_row)
 
+        # 視窗太窄時，「替換」這組整個移到第二行（見 _update_search_row_wrap）
+        self._search_row = search_row
+        self._search_row2 = QHBoxLayout()
+        self._search_row2.addStretch()
+        layout.addLayout(self._search_row2)
+        self._replace_group = (lbl_replace, self.replace_entry, self.search_btn,
+                               btn_replace_all, btn_suffix, self.btn_undo_all)
+        self._search_row_wrapped = False
+
         # 狀態
         self.status_label = QLabel("")
         self.status_label.setFont(self.ui_small_font)
@@ -306,6 +316,41 @@ class BatchSearchWindow(QMainWindow):
         self._results_layout.addStretch()
         scroll_area.setWidget(self._results_container)
         layout.addWidget(scroll_area, 1)
+
+    def _set_undo_all_visible(self, visible: bool) -> None:
+        self.btn_undo_all.setVisible(visible)
+        self._update_search_row_wrap()   # 多一顆按鈕可能就放不下了
+
+    def _update_search_row_wrap(self) -> None:
+        """搜尋列排不進一行時把「替換」那組移到第二行，放得下時移回來。
+
+        面板嵌在主視窗裡，可以被縮到比自己的最小寬度還窄，此時 Qt 會把元件疊在一起、
+        切掉右端按鈕。門檻用「排成一行時整個面板的最小寬度」，與目前是否換行無關，
+        所以不會來回跳動。
+        """
+        row, row2 = self._search_row, self._search_row2
+        row.invalidate()
+        row2.invalidate()
+        need = row.minimumSize().width()
+        if self._search_row_wrapped:
+            need += row.spacing() + row2.minimumSize().width()
+        outer = self.centralWidget().layout()
+        margins = outer.contentsMargins()
+        need += (margins.left() + margins.right() + outer.spacing()
+                 + self._glossary_panel.minimumSizeHint().width())
+        wrap = self.width() < need
+        if wrap == self._search_row_wrapped:
+            return
+        self._search_row_wrapped = wrap
+        src, dst = (row, row2) if wrap else (row2, row)
+        for w in self._replace_group:
+            src.removeWidget(w)
+            # 插在結尾的 stretch 前面
+            dst.insertWidget(dst.count() - 1, w, 1 if w is self.replace_entry else 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_search_row_wrap()
 
     # ────────────────────────────────────────────────────────
     #  術語快捷面板
@@ -574,7 +619,7 @@ class BatchSearchWindow(QMainWindow):
         self._known = {}
         # 新搜尋：隱藏上一次的「全部復原」按鈕
         self._batch_undo = None
-        self.btn_undo_all.hide()
+        self._set_undo_all_visible(False)
 
         try:
             html_files = _list_html(folder, self.subfolder_switch.isChecked())
@@ -1190,7 +1235,7 @@ class BatchSearchWindow(QMainWindow):
         if batch_items:
             self._batch_undo = {'backups': batch_files, 'items': batch_items,
                                 'positions': positions}
-            self.btn_undo_all.show()
+            self._set_undo_all_visible(True)
 
         done_ids = {id(mi) for mi in batch_items}
         self.batch_matches = [m for m in self.batch_matches if id(m) not in done_ids]
@@ -1338,7 +1383,7 @@ class BatchSearchWindow(QMainWindow):
             # 單筆復原已動過此檔案，使批次快照失效
             if self._batch_undo and fpath in self._batch_undo['backups']:
                 self._batch_undo = None
-                self.btn_undo_all.hide()
+                self._set_undo_all_visible(False)
 
             name = os.path.basename(fpath)
             if kept:
@@ -1421,7 +1466,7 @@ class BatchSearchWindow(QMainWindow):
                                 'items': [m for m in items if m['file_path'] in failed]}
         else:
             self._batch_undo = None
-            self.btn_undo_all.hide()
+            self._set_undo_all_visible(False)
 
         text = f"已復原本次全部替換（{len(undone)} 筆，{len(kept_by_file)} 個檔案）"
         kept_total = sum(kept_by_file.values())

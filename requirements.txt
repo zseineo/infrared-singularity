@@ -3,4 +3,5 @@ PyQt6>=6.5
 # 安裝後需另跑一次：playwright install chromium
 playwright>=1.40
 # 實驗性提取演算法的形態素解析訊號（選用）：未安裝時該訊號自動停用、其餘功能不受影響。
-janome>=0.5
+# 固定版本：0.6.0 的提取結果不同（testcase 快照不過），升級前要先逐項比對。
+janome==0.5.0

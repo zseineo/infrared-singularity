@@ -286,6 +286,9 @@ class AppCache:
     # 由「連線設定 → API 逾時」調整。
     # 0 或缺值時各後端沿用自己的預設（openai_api/gemini_api 的 _TIMEOUT）。
     api_timeout: int = 600
+    # 內文行數下限：讀到的非空行數低於它就當作沒讀成功（網址讀取不顯示、自動翻譯跳過
+    # 該話）。由「連線設定 → 內文行數下限」調整，見 url_fetcher.set_min_content_lines。
+    min_content_lines: int = 100
     # API 模式用的 Gemini 模型 id（見 aa_tool.gemini_api.API_MODELS）。
     # 保留原欄位：gemini 供應商仍讀此欄，維持既有配額邏輯不變。
     gemini_api_model: str = "gemini-3.8-flash"
@@ -554,6 +557,11 @@ class SettingsManager:
                     'api_timeout', cache.api_timeout)))
             except (TypeError, ValueError):
                 pass
+            try:
+                cache.min_content_lines = max(1, int(data.get(
+                    'min_content_lines', cache.min_content_lines)))
+            except (TypeError, ValueError):
+                pass
             cache.gemini_gem_url = str(data.get(
                 'gemini_gem_url', cache.gemini_gem_url))
             cache.gemini_profile_dir = str(data.get(
@@ -796,6 +804,7 @@ class SettingsManager:
                 'watch_list': cache.watch_list,
                 'watch_checked_date': cache.watch_checked_date,
                 'api_timeout': cache.api_timeout,
+                'min_content_lines': cache.min_content_lines,
                 'gemini_gem_url': cache.gemini_gem_url,
                 'gemini_profile_dir': cache.gemini_profile_dir,
                 'gemini_max_per_session': cache.gemini_max_per_session,

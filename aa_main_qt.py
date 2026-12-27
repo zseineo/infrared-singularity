@@ -73,7 +73,7 @@ from aa_edit_qt import EditWindow, load_bundled_fonts, saved_html_measurer
 from aa_batch_search_qt import BatchSearchWindow
 from aa_auto_translate_qt import AutoTranslatePanel
 
-APP_VERSION = "3.68"
+APP_VERSION = "3.69"
 APP_TITLE = f"AA 創作翻譯輔助小工具 v{APP_VERSION}"
 
 # ── 共用字體 ──
@@ -860,6 +860,8 @@ class MainWindow(QMainWindow):
         self._api_custom_extra_body: str = ""  # 自定義供應商額外參數（JSON 物件字串）
         self._api_custom_base_url: str = ""  # 自定義供應商的 OpenAI 相容端點
         self._api_timeout: int = 600  # 單次 API 請求逾時（秒），連線設定可調
+        # 內文行數下限，連線設定可調（實際判斷讀 url_fetcher.MIN_CONTENT_LINES）
+        self._min_content_lines: int = _url_fetcher.DEFAULT_MIN_CONTENT_LINES
         self._gemini_api_only_prompt: str = ""  # 僅 API 送出（瀏覽器模式不送）
         self._gemini_api_system_prompt: str = ""  # API 送；瀏覽器模式於 !use_gem 才送
         self._browser_use_gem: bool = True
@@ -2104,6 +2106,9 @@ class MainWindow(QMainWindow):
                 self._api_timeout = max(30, int(params.get("api_timeout") or 600))
             except (TypeError, ValueError):
                 self._api_timeout = 600
+        if "min_content_lines" in params:
+            self._min_content_lines = _url_fetcher.set_min_content_lines(
+                params["min_content_lines"])
         self._gemini_api_only_prompt = params.get("api_only_prompt", "")
         self._gemini_api_system_prompt = params.get("api_system_prompt", "")
         self._browser_use_gem = bool(params.get("browser_use_gem", True))
@@ -3133,6 +3138,7 @@ class MainWindow(QMainWindow):
             api_custom_base_url=self._api_custom_base_url,
             api_custom_extra_body=self._api_custom_extra_body,
             api_timeout=self._api_timeout,
+            min_content_lines=self._min_content_lines,
             gemini_api_only_prompt=self._gemini_api_only_prompt,
             gemini_api_system_prompt=self._gemini_api_system_prompt,
             browser_use_gem=self._browser_use_gem,
@@ -3320,6 +3326,8 @@ class MainWindow(QMainWindow):
             self._api_timeout = max(30, int(getattr(cache, "api_timeout", 600) or 600))
         except (TypeError, ValueError):
             self._api_timeout = 600
+        self._min_content_lines = _url_fetcher.set_min_content_lines(
+            cache.min_content_lines)
         self._gemini_api_only_prompt = str(
             getattr(cache, "gemini_api_only_prompt", "") or "")
         self._gemini_api_system_prompt = str(

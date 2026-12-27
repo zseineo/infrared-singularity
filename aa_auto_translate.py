@@ -1165,6 +1165,7 @@ def run_auto_translate(
     backend = (backend or cache.translate_backend or "browser").lower()
     # 抓網頁用的代理：CLI 直接執行時也要套用（GUI 端載入設定時已套過一次）
     url_fetcher.set_fetch_proxy(getattr(cache, "fetch_proxy_url", "") or "")
+    url_fetcher.set_min_content_lines(cache.min_content_lines)
     if fetch_auto_fill_title is None:
         fetch_auto_fill_title = cache.fetch_auto_fill_title
     if append_mode is None:

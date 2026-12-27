@@ -788,6 +788,18 @@ class AutoTranslatePanel(QWidget):
             "移動仍是微彎的曲線、頭尾慢中間快，點擊前的停頓不變。")
         form.addRow("擬人操作：", self.human_direct_cb)
 
+        self.min_lines_spin = QSpinBox()
+        self.min_lines_spin.setRange(1, 9999)
+        self.min_lines_spin.setSingleStep(10)
+        self.min_lines_spin.setSuffix(" 行")
+        self.min_lines_spin.setToolTip(
+            "讀到的內文少於這麼多行（不算空行）就當作沒讀成功（預設 100 行）：\n"
+            "自動翻譯跳過該話、列入失敗清單；網址讀取不填入原文，只顯示提示。\n"
+            "用來擋下網站不支援、只抓到片段的情況。小話、短篇被擋下時請調低；\n"
+            "設成 1 等於不檢查（只擋完全沒有內文的）。\n"
+            "瀏覽器與 API 模式都適用，翻譯執行中儲存的話，從下一話開始生效。")
+        form.addRow("內文行數下限：", self.min_lines_spin)
+
         # 分隔線：上方為通用／瀏覽器設定，下方為 API 專屬設定
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
@@ -1378,6 +1390,7 @@ class AutoTranslatePanel(QWidget):
         self.api_extra_body_edit.setText(getattr(m, "_api_custom_extra_body", "") or "")
         self.api_timeout_spin.setValue(
             max(30, int(getattr(m, "_api_timeout", 600) or 600)))
+        self.min_lines_spin.setValue(int(getattr(m, "_min_content_lines", 100)))
         # 各供應商金鑰／模型載入暫存 dict（切換供應商時互換，儲存時一併寫入）。
         # base_dir 必須與主程式一致（統一為設定資料夾），否則讀不到已存金鑰。
         base_dir = getattr(m, "_settings_base_dir", None) \
@@ -1420,6 +1433,7 @@ class AutoTranslatePanel(QWidget):
             "api_custom_base_url": self.api_base_url_edit.text().strip(),
             "api_custom_extra_body": self.api_extra_body_edit.text().strip(),
             "api_timeout": self.api_timeout_spin.value(),
+            "min_content_lines": self.min_lines_spin.value(),
             "api_only_prompt": self.api_only_prompt_edit.toPlainText(),
             "api_system_prompt": self.api_prompt_edit.toPlainText(),
             "provider_keys": provider_keys,

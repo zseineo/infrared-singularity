@@ -2491,8 +2491,20 @@ def _parse_touhouyaruosure(page_html: str, base_url: str, *,
 # 讀到的內文少於這麼多行（不算空行）就當作沒讀成功：不寫網頁暫存、不顯示讀取成功、
 # 自動翻譯跳過該話（v3.07；v3.08 起由 50 行提高到 200 行；v3.22 依使用者要求降為 100 行，
 # 短篇／小ネタ一話不到 200 行也是正常的）。只剩這麼少多半是網站不支援（只抓到片段）
-# 或「忽略留言」把作者貼文篩光了。
-MIN_CONTENT_LINES = 100
+# 或「忽略留言」把作者貼文篩光了。使用者可在自動翻譯「連線設定」改，載入設定時由
+# `set_min_content_lines()` 寫入；判斷時一律讀這個模組變數，不要 from … import 複製一份。
+DEFAULT_MIN_CONTENT_LINES = 100
+MIN_CONTENT_LINES = DEFAULT_MIN_CONTENT_LINES
+
+
+def set_min_content_lines(n) -> int:
+    """設定內文行數下限並回傳實際採用的值；最小 1（只擋完全沒有內文的），讀不懂用預設。"""
+    global MIN_CONTENT_LINES
+    try:
+        MIN_CONTENT_LINES = max(1, int(n))
+    except (TypeError, ValueError):
+        MIN_CONTENT_LINES = DEFAULT_MIN_CONTENT_LINES
+    return MIN_CONTENT_LINES
 
 
 def content_line_count(text: str | None) -> int:
@@ -2503,7 +2515,8 @@ def content_line_count(text: str | None) -> int:
 def too_short_message(n_lines: int) -> str:
     """內文太短時給使用者的提示（網址讀取與自動翻譯共用）。"""
     return (f"只讀到 {n_lines} 行（少於 {MIN_CONTENT_LINES} 行），這個網站可能目前不支援；"
-            "若有勾「忽略留言」，請取消後再試")
+            "若有勾「忽略留言」，請取消後再試；"
+            "若這一話本來就短，可到自動翻譯的「連線設定」調低「內文行數下限」")
 
 
 # 編輯器上色預覽（aa_edit_qt `_COLOR_SPAN_RUN_RE`）的配對方式：一個開頭配到「第一個」
